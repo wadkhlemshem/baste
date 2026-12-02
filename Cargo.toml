@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recalc", "crates/sheet-spec", "crates/harness", "crates/render", "apps/spreadsheet-iced", "bench"]
+members = ["crates/recalc", "crates/sheet-spec", "crates/harness", "crates/render", "crates/layout", "apps/spreadsheet-iced", "bench"]
 
 [workspace.package]
 edition = "2024"

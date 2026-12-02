@@ -1,0 +1,8 @@
+[package]
+name = "layout"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
