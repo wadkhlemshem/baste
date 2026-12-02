@@ -3,14 +3,37 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
+use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight};
 
 /// Line height as a multiple of the font size. The same as Iced's default.
 pub const LINE_HEIGHT: f32 = 1.3;
 
-/// A shaped single-line string, positioned relative to its top-left corner.
+/// How a run of text is set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextStyle {
+    /// Font size in pixels.
+    pub size: f32,
+    /// Font weight: 400 is regular, 600 semibold, 700 bold.
+    pub weight: u16,
+    /// The height of a line in pixels.
+    pub line_height: f32,
+}
+
+impl TextStyle {
+    /// Regular weight at the default line height.
+    pub fn new(size: f32) -> Self {
+        TextStyle {
+            size,
+            weight: 400,
+            line_height: size * LINE_HEIGHT,
+        }
+    }
+}
+
+/// Shaped text, positioned relative to its top-left corner.
 #[derive(Debug)]
 pub struct TextLayout {
+    /// The width of the widest line.
     pub width: f32,
     pub height: f32,
     pub(crate) glyphs: Vec<Glyph>,
@@ -29,10 +52,13 @@ struct CachedLayout {
     last_used: u64,
 }
 
-/// Shapes text and caches the result per (string, size).
+/// The string, then size, weight, line height and wrap width as bits.
+type LayoutKey = (Box<str>, [u32; 4]);
+
+/// Shapes text and caches the result per string, style and wrap width.
 pub struct TextSystem {
     pub(crate) fonts: FontSystem,
-    layouts: HashMap<(Box<str>, u32), CachedLayout>,
+    layouts: HashMap<LayoutKey, CachedLayout>,
     frame: u64,
 }
 
@@ -52,38 +78,50 @@ impl TextSystem {
         }
     }
 
-    /// Shapes `text` on one line in the default sans-serif font.
+    /// Shapes `text` on one line, in regular weight, in the default
+    /// sans-serif font.
     pub fn layout(&mut self, text: &str, size: f32) -> Rc<TextLayout> {
+        self.layout_styled(text, TextStyle::new(size), None)
+    }
+
+    /// Shapes `text` in the default sans-serif font. With a `wrap` width,
+    /// lines break at words to fit it; without, the text is one line.
+    pub fn layout_styled(&mut self, text: &str, style: TextStyle, wrap: Option<f32>) -> Rc<TextLayout> {
         let frame = self.frame;
-        if let Some(cached) = self.layouts.get_mut(&(Box::from(text), size.to_bits())) {
+        let key: LayoutKey = (
+            Box::from(text),
+            [
+                style.size.to_bits(),
+                style.weight as u32,
+                style.line_height.to_bits(),
+                wrap.map_or(u32::MAX, f32::to_bits),
+            ],
+        );
+        if let Some(cached) = self.layouts.get_mut(&key) {
             cached.last_used = frame;
             return cached.layout.clone();
         }
 
-        let line_height = size * LINE_HEIGHT;
-        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height));
-        buffer.set_size(&mut self.fonts, None, None);
+        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size, style.line_height));
+        buffer.set_size(&mut self.fonts, wrap, None);
         // Complex shaping only where it can matter, as Iced does by default.
         let shaping = if text.is_ascii() {
             Shaping::Basic
         } else {
             Shaping::Advanced
         };
-        buffer.set_text(
-            &mut self.fonts,
-            text,
-            &Attrs::new().family(Family::SansSerif),
-            shaping,
-            None,
-        );
+        let attrs = Attrs::new().family(Family::SansSerif).weight(Weight(style.weight));
+        buffer.set_text(&mut self.fonts, text, &attrs, shaping, None);
         buffer.shape_until_scroll(&mut self.fonts, false);
 
         let mut layout = TextLayout {
             width: 0.0,
-            height: line_height,
+            height: style.line_height,
             glyphs: Vec::new(),
         };
+        let mut lines = 0;
         for run in buffer.layout_runs() {
+            lines += 1;
             layout.width = layout.width.max(run.line_w);
             for glyph in run.glyphs {
                 let physical = glyph.physical((0.0, run.line_y), 1.0);
@@ -94,9 +132,10 @@ impl TextSystem {
                 });
             }
         }
+        layout.height = style.line_height * lines.max(1) as f32;
         let layout = Rc::new(layout);
         self.layouts.insert(
-            (Box::from(text), size.to_bits()),
+            key,
             CachedLayout {
                 layout: layout.clone(),
                 last_used: frame,

@@ -68,7 +68,7 @@ impl App {
     fn update(&mut self) -> (usize, usize) {
         let before = (self.root_runs.get(), self.row_runs.get());
         self.ui.update(&mut self.rt, &mut self.text);
-        self.ui.layout();
+        self.ui.layout(&mut self.text);
         (self.root_runs.get() - before.0, self.row_runs.get() - before.1)
     }
 }
@@ -226,7 +226,7 @@ fn a_scope_whose_view_returns_another_kind_of_element_replaces_its_node() {
 
         expanded.set(&mut rt, true);
         let stats = ui.update(&mut rt, &mut text_system);
-        ui.layout();
+        ui.layout(&mut text_system);
         assert_eq!(ui.texts(), ["title", "a", "b", "footer"], "{mode:?}");
         assert_eq!((stats.created, stats.removed), (3, 1), "{mode:?}");
 

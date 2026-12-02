@@ -1,6 +1,6 @@
 //! Renders small scenes off screen and checks pixels. Needs a GPU adapter.
 
-use render::{Border, Color, Gpu, OffscreenTarget, Rect, Renderer, Scene, TextSystem};
+use render::{Border, Color, Gpu, OffscreenTarget, Rect, Renderer, Scene, TextStyle, TextSystem};
 
 const W: u32 = 200;
 const H: u32 = 100;
@@ -164,4 +164,50 @@ fn layouts_are_cached_until_a_frame_passes_without_them() {
     text.layout("8", 12.0);
     text.end_frame();
     assert_eq!(text.cached(), 1);
+}
+
+#[test]
+fn text_wraps_to_a_width_and_bold_is_wider_than_regular() {
+    let mut text = TextSystem::new();
+    let style = TextStyle {
+        size: 14.0,
+        weight: 400,
+        line_height: 20.0,
+    };
+    let sentence = "The export for last quarter is ready and I attached the summary to the ticket.";
+    let one_line = text.layout_styled(sentence, style, None);
+    assert_eq!(one_line.height, 20.0);
+    let wrapped = text.layout_styled(sentence, style, Some(200.0));
+    assert!(wrapped.width <= 200.0, "width {}", wrapped.width);
+    assert!(
+        wrapped.height >= 60.0 && wrapped.height % 20.0 == 0.0,
+        "height {}",
+        wrapped.height
+    );
+    // Wide enough for the whole sentence: one line again.
+    assert_eq!(
+        text.layout_styled(sentence, style, Some(one_line.width + 1.0)).height,
+        20.0
+    );
+
+    let regular = text.layout_styled("Total revenue", TextStyle::new(24.0), None);
+    let bold = text.layout_styled(
+        "Total revenue",
+        TextStyle {
+            weight: 700,
+            ..TextStyle::new(24.0)
+        },
+        None,
+    );
+    assert!(
+        bold.width > regular.width,
+        "bold {} regular {}",
+        bold.width,
+        regular.width
+    );
+    assert_eq!(
+        text.layout_styled("", style, None).height,
+        20.0,
+        "empty text still has a line"
+    );
 }

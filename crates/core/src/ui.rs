@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use layout::{LayoutId, LayoutTree};
-use render::{Color, Rect, Scene, TextLayout, TextSystem};
+use render::{Color, Rect, Scene, TextLayout, TextStyle, TextSystem};
 
 use crate::element::{El, Handler, Kind, ScopeEl, ScrollHandler, Style};
 use crate::reactive::{Runtime, ScopeId};
@@ -38,8 +38,10 @@ enum NodeKind {
     Children,
     Text {
         text: Rc<str>,
-        size: f32,
+        style: TextStyle,
         color: Color,
+        /// Broken into lines at the width the node is given.
+        wrap: bool,
         shaped: Rc<TextLayout>,
     },
     Scroll {
@@ -339,13 +341,20 @@ impl<S: 'static> Ui<S> {
                     .map(|(key, child)| self.create(child, Some(key), cx))
                     .collect(),
             ),
-            Kind::Text { text, size, color } => {
-                let shaped = cx.text.layout(&text, size);
+            Kind::Text {
+                text,
+                style,
+                color,
+                wrap,
+            } => {
+                // Wrapped text is shaped again at its real width during layout.
+                let shaped = cx.text.layout_styled(&text, style, None);
                 (
                     NodeKind::Text {
                         text,
-                        size,
+                        style,
                         color,
+                        wrap,
                         shaped,
                     },
                     Vec::new(),
@@ -355,9 +364,16 @@ impl<S: 'static> Ui<S> {
         };
         self.stats.created += 1;
         let layout = self.layout.create(&el.style.layout);
-        if let NodeKind::Text { shaped, .. } = &kind {
-            self.layout.set_intrinsic(layout, Some((shaped.width, shaped.height)));
-        }
+        let wraps = match &kind {
+            NodeKind::Text {
+                wrap: false, shaped, ..
+            } => {
+                self.layout.set_intrinsic(layout, Some((shaped.width, shaped.height)));
+                false
+            }
+            NodeKind::Text { wrap: true, .. } => true,
+            _ => false,
+        };
         self.set_layout_children(layout, &children);
         let node = Node {
             kind,
@@ -381,6 +397,9 @@ impl<S: 'static> Ui<S> {
                 NodeId(self.nodes.len() as u32 - 1)
             }
         };
+        if wraps {
+            self.layout.set_wrapped(layout, Some(id.0));
+        }
         self.adopt(id);
         id
     }
@@ -497,25 +516,34 @@ impl<S: 'static> Ui<S> {
             Kind::Scope(_) => unreachable!("scopes were handled above"),
             Kind::Text {
                 text: string,
-                size: new_size,
+                style: new_style,
                 color: new_color,
+                wrap: new_wrap,
             } => {
                 let NodeKind::Text {
                     text: old,
-                    size,
+                    style,
                     color,
+                    wrap,
                     shaped,
                 } = &mut self.node_mut(id).kind
                 else {
                     unreachable!("kinds were checked to match")
                 };
                 *color = new_color;
-                if *old != string || *size != new_size {
-                    *shaped = cx.text.layout(&string, new_size);
+                if *old != string || *style != new_style || *wrap != new_wrap {
+                    *shaped = cx.text.layout_styled(&string, new_style, None);
                     *old = string;
-                    *size = new_size;
+                    *style = new_style;
+                    *wrap = new_wrap;
                     let intrinsic = (shaped.width, shaped.height);
-                    self.layout.set_intrinsic(layout, Some(intrinsic));
+                    if new_wrap {
+                        self.layout.set_intrinsic(layout, None);
+                        self.layout.set_wrapped(layout, Some(id.0));
+                    } else {
+                        self.layout.set_wrapped(layout, None);
+                        self.layout.set_intrinsic(layout, Some(intrinsic));
+                    }
                 }
             }
             Kind::Scroll(child) => {
@@ -621,14 +649,46 @@ impl<S: 'static> Ui<S> {
     /// Computes sizes and positions for whatever changed since the last
     /// call: nothing, the inside of some fixed-size elements, or the whole
     /// tree. Returns whether anything was laid out.
-    pub fn layout(&mut self) -> bool {
-        match self.root {
-            Some(root) => {
-                let layout = self.node(root).layout;
-                self.layout.compute(layout, self.width, self.height)
+    pub fn layout(&mut self, text: &mut TextSystem) -> bool {
+        let Some(root) = self.root else { return false };
+        let root = self.node(root).layout;
+        // Wrapping text is shaped at the widths layout tries for it.
+        let mut asked: Vec<u32> = Vec::new();
+        let nodes = &self.nodes;
+        let any = self
+            .layout
+            .compute_with(root, self.width, self.height, &mut |key, fit| {
+                let Some(NodeKind::Text {
+                    text: string, style, ..
+                }) = nodes[key as usize].as_ref().map(|n| &n.kind)
+                else {
+                    return (0.0, 0.0);
+                };
+                asked.push(key);
+                let shaped = text.layout_styled(string, *style, fit);
+                (shaped.width, shaped.height)
+            });
+        // Keep, for painting, the shape at the width each one ended up with.
+        asked.sort_unstable();
+        asked.dedup();
+        for key in asked {
+            let Some(node) = self.nodes[key as usize].as_mut() else {
+                continue;
+            };
+            // A pixel to spare, so that rounding the width down cannot push
+            // the last word of a line onto the next.
+            let width = self.layout.placement(node.layout).width + 1.0;
+            if let NodeKind::Text {
+                text: string,
+                style,
+                shaped,
+                ..
+            } = &mut node.kind
+            {
+                *shaped = text.layout_styled(string, *style, Some(width));
             }
-            None => false,
         }
+        any
     }
 
     /// The children of `node` that can overlap the span `from..to` along the

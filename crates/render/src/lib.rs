@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use text::{ATLAS_SIZE, Atlas};
-pub use text::{LINE_HEIGHT, TextLayout, TextSystem};
+pub use text::{LINE_HEIGHT, TextLayout, TextStyle, TextSystem};
 
 /// Colours are sRGB with straight alpha, and are blended as they are, without
 /// conversion to linear light. Iced does the same in its default configuration.

@@ -88,6 +88,9 @@ pub struct Placement {
 struct Info {
     /// The size of a childless node's own content, such as its text.
     intrinsic: Option<(f32, f32)>,
+    /// For a childless node whose content wraps: the key to ask the caller
+    /// with for the content's size at a given width.
+    wrapped: Option<u32>,
     /// Width and height, if both are fixed. Nothing inside such a node can
     /// change its size, so layout can start from it: a relayout boundary.
     fixed: Option<(f32, f32)>,
@@ -228,9 +231,24 @@ fn convert(style: &LayoutStyle) -> Style {
     }
 }
 
-fn measure(input: taffy::LayoutInput, _node: NodeId, info: Option<&mut Info>, _style: &Style) -> LayoutOutput {
-    let (width, height) = info.and_then(|info| info.intrinsic).unwrap_or((0.0, 0.0));
+/// Asked for the size of wrapping content: its key, and the width it has to
+/// fit, or `None` for the width it would take on one line.
+pub type MeasureWrapped<'a> = &'a mut dyn FnMut(u32, Option<f32>) -> (f32, f32);
+
+fn measure(input: taffy::LayoutInput, info: Option<&mut Info>, wrapped: MeasureWrapped<'_>) -> LayoutOutput {
     let known = input.known_dimensions;
+    let (width, height) = match info {
+        Some(Info { wrapped: Some(key), .. }) => {
+            let fit = known.width.or(match input.available_space.width {
+                AvailableSpace::Definite(width) => Some(width),
+                AvailableSpace::MinContent => Some(0.0),
+                AvailableSpace::MaxContent => None,
+            });
+            wrapped(*key, fit)
+        }
+        Some(info) => info.intrinsic.unwrap_or((0.0, 0.0)),
+        None => (0.0, 0.0),
+    };
     let size = Size {
         width: known.width.unwrap_or(width),
         height: known.height.unwrap_or(height),
@@ -324,6 +342,15 @@ impl LayoutTree {
         }
     }
 
+    /// Marks a childless node's content as wrapping (or not): its size is
+    /// then asked for by `key` during [`LayoutTree::compute_with`], at the
+    /// width the node has. Call again when the content changes.
+    pub fn set_wrapped(&mut self, id: LayoutId, key: Option<u32>) {
+        self.info_mut(id.0).wrapped = key;
+        self.taffy.mark_dirty(id.0).expect("layout node exists");
+        self.invalidate(Some(id.0));
+    }
+
     pub fn set_children(&mut self, id: LayoutId, children: &[LayoutId]) {
         let children: Vec<NodeId> = children.iter().map(|c| c.0).collect();
         self.taffy.set_children(id.0, &children).expect("layout nodes exist");
@@ -333,13 +360,21 @@ impl LayoutTree {
     /// Lays out what changed since the last call, in a space of the given
     /// size under `root`. Returns whether any node was laid out.
     pub fn compute(&mut self, root: LayoutId, width: f32, height: f32) -> bool {
+        self.compute_with(root, width, height, &mut |_, _| (0.0, 0.0))
+    }
+
+    /// As [`LayoutTree::compute`], with a function that sizes wrapping
+    /// content (see [`LayoutTree::set_wrapped`]).
+    pub fn compute_with(&mut self, root: LayoutId, width: f32, height: f32, wrapped: MeasureWrapped<'_>) -> bool {
         if self.dirty_root || self.last != Some((root.0, width, height)) {
             let space = Size {
                 width: AvailableSpace::Definite(width),
                 height: AvailableSpace::Definite(height),
             };
             self.taffy
-                .compute_layout_with_measure(root.0, space, measure)
+                .compute_layout_with_measure(root.0, space, |input, _node, info, _style| {
+                    measure(input, info, &mut *wrapped)
+                })
                 .expect("layout cannot fail");
             self.store(root.0, (0.0, 0.0), true);
             for node in std::mem::take(&mut self.dirty) {
@@ -366,7 +401,9 @@ impl LayoutTree {
                 height: AvailableSpace::Definite(height),
             };
             self.taffy
-                .compute_layout_with_measure(node, space, measure)
+                .compute_layout_with_measure(node, space, |input, _node, info, _style| {
+                    measure(input, info, &mut *wrapped)
+                })
                 .expect("layout cannot fail");
             // Laid out as a root, the node was put at the origin. Its place
             // in its parent has not changed, so keep the one on record.
@@ -890,5 +927,40 @@ mod tests {
             (0.0, 0.0, 90.0, 160.0),
             "sized by its flow children and padding"
         );
+    }
+
+    #[test]
+    fn wrapping_content_is_sized_for_the_width_it_gets() {
+        let mut tree = LayoutTree::new();
+        let root = tree.create(&fill());
+        let card = tree.create(&LayoutStyle {
+            width: Dim::Fill,
+            padding: Padding {
+                left: 20.0,
+                top: 16.0,
+                right: 20.0,
+                bottom: 16.0,
+            },
+            ..LayoutStyle::default()
+        });
+        let body = tree.create(&LayoutStyle::default());
+        tree.set_wrapped(body, Some(7));
+        tree.set_children(card, &[body]);
+        tree.set_children(root, &[card]);
+        // 1,000 px of text on 20 px lines: as many lines as the width needs.
+        let mut text = |key: u32, fit: Option<f32>| {
+            assert_eq!(key, 7);
+            match fit {
+                Some(width) if width < 1000.0 => (width, (1000.0 / width.max(1.0)).ceil() * 20.0),
+                _ => (1000.0, 20.0),
+            }
+        };
+        tree.compute_with(root, 540.0, 400.0, &mut text);
+        assert_eq!(at(&tree, body), (20.0, 16.0, 500.0, 40.0));
+        assert_eq!(at(&tree, card), (0.0, 0.0, 540.0, 72.0));
+        // A narrower window makes the card taller.
+        tree.compute_with(root, 290.0, 400.0, &mut text);
+        assert_eq!(at(&tree, body), (20.0, 16.0, 250.0, 80.0));
+        assert_eq!(at(&tree, card), (0.0, 0.0, 290.0, 112.0));
     }
 }

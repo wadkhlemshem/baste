@@ -39,7 +39,7 @@ impl Fixture {
 
     fn build(&mut self, el: El<Log>) -> BuildStats {
         let stats = self.ui.build(el, &mut self.rt, &mut self.text);
-        self.ui.layout();
+        self.ui.layout(&mut self.text);
         stats
     }
 
@@ -331,12 +331,46 @@ fn layout_runs_only_when_something_that_affects_it_changed() {
             .background(colour)])
     };
     f.ui.build(view("a", Color::WHITE), &mut f.rt, &mut f.text);
-    assert!(f.ui.layout());
-    assert!(!f.ui.layout(), "nothing changed");
+    assert!(f.ui.layout(&mut f.text));
+    assert!(!f.ui.layout(&mut f.text), "nothing changed");
     f.ui.build(view("a", Color::BLACK), &mut f.rt, &mut f.text);
-    assert!(!f.ui.layout(), "a colour does not affect layout");
+    assert!(!f.ui.layout(&mut f.text), "a colour does not affect layout");
     f.ui.build(view("abc", Color::BLACK), &mut f.rt, &mut f.text);
-    assert!(f.ui.layout(), "longer text does");
+    assert!(f.ui.layout(&mut f.text), "longer text does");
     f.ui.resize(300.0, 300.0);
-    assert!(f.ui.layout(), "so does a new window size");
+    assert!(f.ui.layout(&mut f.text), "so does a new window size");
+}
+
+#[test]
+fn wrapping_text_takes_the_lines_its_width_needs() {
+    let mut f = Fixture::new();
+    let sentence = "Conversion went down after the redesign of the checkout, so we are testing the old layout again.";
+    let view = |width: f32| {
+        column([
+            column([text(sentence).size(14.0).line_height(20.0).wrap()])
+                .width(width)
+                .padding(10.0, 10.0),
+            row::<Log>([])
+                .width(50.0)
+                .height(10.0)
+                .on_press(|log: &mut Log| log.push("below".into())),
+        ])
+    };
+    // The element below sits under however many lines the text takes.
+    let lines_at = |f: &mut Fixture, width: f32| {
+        f.build(view(width));
+        (0..20)
+            .find(|&lines| {
+                f.log.clear();
+                f.click(5.0, 20.0 + 20.0 * lines as f32 + 5.0);
+                !f.log.is_empty()
+            })
+            .expect("the element below the text is somewhere")
+    };
+    let narrow = lines_at(&mut f, 220.0);
+    let wide = lines_at(&mut f, 390.0);
+    assert!(narrow > wide && wide >= 2, "narrow {narrow} wide {wide}");
+    assert_eq!(lines_at(&mut f, 2000.0), 1);
+    // Painting uses the wrapped shape: one command, as for any text.
+    assert_eq!(f.commands(), 1);
 }

@@ -83,7 +83,7 @@ impl<S: 'static> Runner<S> {
 
     fn redraw(&mut self) {
         self.ui.update(&mut self.rt, &mut self.text);
-        self.ui.layout();
+        self.ui.layout(&mut self.text);
         // A scroll may have put something else under the cursor.
         if let Some(action) = self.ui.settle_hover() {
             action.run(&mut self.app.state);

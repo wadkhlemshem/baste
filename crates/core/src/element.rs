@@ -4,7 +4,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use layout::{Align, Dim, Direction, LayoutStyle, Padding};
-use render::{Border, Color};
+use render::{Border, Color, TextStyle};
 
 use crate::reactive::Runtime;
 
@@ -26,8 +26,9 @@ pub(crate) enum Kind<S> {
     Keyed(Vec<(u64, El<S>)>),
     Text {
         text: Rc<str>,
-        size: f32,
+        style: TextStyle,
         color: Color,
+        wrap: bool,
     },
     /// One child that may be taller than this element, scrolled by the wheel.
     Scroll(Box<El<S>>),
@@ -117,8 +118,9 @@ pub fn text<S>(text: impl Into<Rc<str>>) -> El<S> {
     element(
         Kind::Text {
             text: text.into(),
-            size: 16.0,
+            style: TextStyle::new(16.0),
             color: Color::BLACK,
+            wrap: false,
         },
         Direction::Column,
     )
@@ -239,10 +241,49 @@ impl<S> El<S> {
         self
     }
 
-    /// Font size in pixels. Only affects text elements.
+    /// Font size in pixels, with the default line height for that size.
+    /// Only affects text elements.
     pub fn size(mut self, pixels: f32) -> Self {
-        if let Kind::Text { size, .. } = &mut self.kind {
-            *size = pixels;
+        if let Kind::Text { style, .. } = &mut self.kind {
+            *style = TextStyle {
+                weight: style.weight,
+                ..TextStyle::new(pixels)
+            };
+        }
+        self
+    }
+
+    /// Font weight: 400 is regular, 600 semibold, 700 bold. Only affects
+    /// text elements.
+    pub fn weight(mut self, weight: u16) -> Self {
+        if let Kind::Text { style, .. } = &mut self.kind {
+            style.weight = weight;
+        }
+        self
+    }
+
+    pub fn semibold(self) -> Self {
+        self.weight(600)
+    }
+
+    pub fn bold(self) -> Self {
+        self.weight(700)
+    }
+
+    /// The height of a line in pixels. Call after [`El::size`], which sets
+    /// the default for its size. Only affects text elements.
+    pub fn line_height(mut self, pixels: f32) -> Self {
+        if let Kind::Text { style, .. } = &mut self.kind {
+            style.line_height = pixels;
+        }
+        self
+    }
+
+    /// Breaks the text into lines that fit the width it is given, instead of
+    /// keeping it on one line. Only affects text elements.
+    pub fn wrap(mut self) -> Self {
+        if let Kind::Text { wrap, .. } = &mut self.kind {
+            *wrap = true;
         }
         self
     }

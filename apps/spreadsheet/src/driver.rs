@@ -99,7 +99,7 @@ impl EngineDriver {
             self.ui.update(&mut self.rt, &mut self.text);
         }
         let _stage = Stage::Layout.enter();
-        self.ui.layout();
+        self.ui.layout(&mut self.text);
     }
 }
 
