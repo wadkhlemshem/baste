@@ -7,7 +7,7 @@
 //! | `input`        | hit-testing each event to find the handler it means    |
 //! | `state`        | running those handlers against the model, then copying what changed into signals |
 //! | `build`        | running dirty scopes and patching the retained tree    |
-//! | `layout`       | computing layout, if a scope ran                       |
+//! | `layout`       | laying out what the build changed, if anything         |
 //! | `paint`        | walking the retained tree into draw commands           |
 //! | `gpu_submit`   | turning draw commands into GPU buffers and submitting  |
 //! | `gpu_complete` | spinning until the GPU has finished that submission    |
@@ -35,8 +35,6 @@ pub struct EngineDriver {
     gpu: Gpu,
     renderer: Renderer,
     target: OffscreenTarget,
-    /// The window size changed since the last layout.
-    resized: bool,
     /// A handler found while drawing a frame, to run with the next one, as it
     /// would on the next turn of a windowed event loop.
     carried: Option<Action<Model>>,
@@ -60,7 +58,6 @@ impl EngineDriver {
             renderer: Renderer::new(&gpu, render::FORMAT),
             target: OffscreenTarget::new(&gpu, WINDOW_WIDTH, WINDOW_HEIGHT),
             gpu,
-            resized: false,
             carried: None,
         }
     }
@@ -95,17 +92,14 @@ impl EngineDriver {
         self.target.read_pixels(&self.gpu)
     }
 
-    /// Runs dirty scopes and lays out again if any ran.
+    /// Runs dirty scopes, then lays out whatever that changed.
     fn refresh(&mut self) {
-        let ran = {
+        {
             let _stage = Stage::Build.enter();
-            self.ui.update(&mut self.rt, &mut self.text).scopes_run > 0
-        };
-        if ran || self.resized {
-            let _stage = Stage::Layout.enter();
-            self.ui.layout();
-            self.resized = false;
+            self.ui.update(&mut self.rt, &mut self.text);
         }
+        let _stage = Stage::Layout.enter();
+        self.ui.layout();
     }
 }
 
@@ -157,7 +151,6 @@ impl Driver for EngineDriver {
                     self.model.resized(height as f32);
                     self.ui.resize(width as f32, height as f32);
                     self.target = OffscreenTarget::new(&self.gpu, width, height);
-                    self.resized = true;
                 }
                 for action in actions {
                     action.run(&mut self.model);

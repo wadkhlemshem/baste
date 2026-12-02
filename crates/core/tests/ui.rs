@@ -292,3 +292,51 @@ fn scrolling_content_under_a_still_cursor_enters_what_is_now_there() {
     assert_eq!(f.log, ["enter item 0", "enter item 3"]);
     assert!(f.ui.settle_hover().is_none());
 }
+
+#[test]
+fn a_long_list_is_painted_and_hit_tested_by_searching_for_what_is_in_view() {
+    let mut f = Fixture::new();
+    let data = items(&(0..5000).collect::<Vec<_>>());
+    f.build(column([scroll(list(&data)).fill()]));
+    // Ten 20-pixel rows fill the 200-pixel window: one text each.
+    assert_eq!(f.commands(), 10);
+    f.click(50.0, 5.0);
+    f.click(50.0, 199.0);
+
+    // Far down the list, and at its very end.
+    f.send(Event::Scroll { lines: 1000.0 });
+    assert_eq!(f.commands(), 10);
+    f.click(50.0, 5.0);
+    f.send(Event::Scroll { lines: 100_000.0 });
+    assert_eq!(f.commands(), 10);
+    f.click(50.0, 199.0);
+    assert_eq!(
+        f.log,
+        ["press item 0", "press item 9", "press item 3000", "press item 4999"]
+    );
+
+    // A row boundary belongs to the row below it, as in a short list.
+    f.send(Event::Scroll { lines: -100_000.0 });
+    f.click(50.0, 20.0);
+    assert_eq!(f.log.last().unwrap(), "press item 1");
+}
+
+#[test]
+fn layout_runs_only_when_something_that_affects_it_changed() {
+    let mut f = Fixture::new();
+    let view = |label: &str, colour: Color| {
+        column([row([text(label).size(12.0)])
+            .width(100.0)
+            .height(20.0)
+            .background(colour)])
+    };
+    f.ui.build(view("a", Color::WHITE), &mut f.rt, &mut f.text);
+    assert!(f.ui.layout());
+    assert!(!f.ui.layout(), "nothing changed");
+    f.ui.build(view("a", Color::BLACK), &mut f.rt, &mut f.text);
+    assert!(!f.ui.layout(), "a colour does not affect layout");
+    f.ui.build(view("abc", Color::BLACK), &mut f.rt, &mut f.text);
+    assert!(f.ui.layout(), "longer text does");
+    f.ui.resize(300.0, 300.0);
+    assert!(f.ui.layout(), "so does a new window size");
+}

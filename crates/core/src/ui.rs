@@ -12,6 +12,10 @@ use crate::reactive::{Runtime, ScopeId};
 /// Pixels one wheel line scrolls a [`crate::scroll`] element. The same as Iced.
 const PIXELS_PER_LINE: f32 = 60.0;
 
+/// Lists shorter than this are scanned whole when painting and hit-testing;
+/// longer ones are searched for the part in view.
+const LINEAR_SCAN_BELOW: usize = 32;
+
 /// How candidate boundaries ([`crate::scope`]) are treated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -582,12 +586,51 @@ impl<S: 'static> Ui<S> {
 
     // ---- Layout and paint.
 
-    /// Computes sizes and positions for the whole tree.
-    pub fn layout(&mut self) {
-        if let Some(root) = self.root {
-            let layout = self.node(root).layout;
-            self.layout.compute(layout, self.width, self.height);
+    /// Computes sizes and positions for whatever changed since the last
+    /// call: nothing, the inside of some fixed-size elements, or the whole
+    /// tree. Returns whether anything was laid out.
+    pub fn layout(&mut self) -> bool {
+        match self.root {
+            Some(root) => {
+                let layout = self.node(root).layout;
+                self.layout.compute(layout, self.width, self.height)
+            }
+            None => false,
         }
+    }
+
+    /// The children of `node` that can overlap the span `from..to` along the
+    /// direction the node lays its children out in, given where its content
+    /// starts. Children are placed in order along that direction, so in a
+    /// long list the first candidate is found by binary search.
+    fn children_between<'n>(
+        &self,
+        node: &'n Node<S>,
+        origin: (f32, f32),
+        from: (f32, f32),
+        to: (f32, f32),
+    ) -> &'n [NodeId] {
+        let children = &node.children[..];
+        if children.len() < LINEAR_SCAN_BELOW {
+            return children;
+        }
+        let column = node.style.layout.direction == layout::Direction::Column;
+        let (from, to) = if column {
+            (from.1 - origin.1, to.1 - origin.1)
+        } else {
+            (from.0 - origin.0, to.0 - origin.0)
+        };
+        let span = |child: &NodeId| {
+            let placed = self.layout.placement(self.node(*child).layout);
+            if column {
+                (placed.y, placed.y + placed.height)
+            } else {
+                (placed.x, placed.x + placed.width)
+            }
+        };
+        let start = children.partition_point(|child| span(child).1 <= from);
+        let len = children[start..].partition_point(|child| span(child).0 < to);
+        &children[start..start + len]
     }
 
     /// A node's rectangle, given the top-left corner of its parent's content.
@@ -636,7 +679,8 @@ impl<S: 'static> Ui<S> {
             scene.push_clip(rect);
         }
         let origin = self.child_origin(node, &rect);
-        for &child in &node.children {
+        let clip = scene.clip();
+        for &child in self.children_between(node, origin, (clip.x, clip.y), (clip.right(), clip.bottom())) {
             self.paint_node(child, origin, scene);
         }
         if clips {
@@ -659,8 +703,9 @@ impl<S: 'static> Ui<S> {
             }
             path.push(id);
             origin = self.child_origin(node, &rect);
-            next = node
-                .children
+            // The point as the smallest span that contains it.
+            let near = self.children_between(node, origin, (x, y), (x.next_up(), y.next_up()));
+            next = near
                 .iter()
                 .copied()
                 .find(|&child| self.rect(self.node(child), origin).contains(x, y));
