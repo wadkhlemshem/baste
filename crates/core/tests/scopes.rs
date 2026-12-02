@@ -244,3 +244,69 @@ fn a_scope_whose_view_returns_another_kind_of_element_replaces_its_node() {
         assert_eq!(ui.texts(), ["title", "closed", "footer"], "{mode:?}");
     }
 }
+
+/// A two-level list: groups of items, with a candidate around each group and
+/// around each item.
+#[allow(clippy::type_complexity)]
+fn nested(
+    mode: Mode,
+) -> (
+    Ui<()>,
+    Runtime,
+    TextSystem,
+    Vec<Signal<u32>>,
+    Rc<Cell<usize>>,
+    Rc<Cell<usize>>,
+) {
+    let mut rt = Runtime::new();
+    let values: Vec<Signal<u32>> = (0..6).map(|i| rt.signal(i)).collect();
+    let (group_runs, item_runs) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let mut ui = Ui::new(400.0, 400.0, mode);
+    let (signals, groups_ran, items_ran) = (values.clone(), group_runs.clone(), item_runs.clone());
+    ui.mount(&mut rt, move |_| {
+        column((0..2usize).map(|group| {
+            let (signals, groups_ran, items_ran) = (signals.clone(), groups_ran.clone(), items_ran.clone());
+            scope(group, move |_: &mut Runtime, &group: &usize| {
+                bump(&groups_ran);
+                row((0..3usize).map(|item| {
+                    let (value, items_ran) = (signals[group * 3 + item], items_ran.clone());
+                    scope(item, move |rt: &mut Runtime, _: &usize| {
+                        bump(&items_ran);
+                        text(value.get(rt).to_string())
+                    })
+                }))
+            })
+        }))
+    });
+    let mut text_system = TextSystem::new();
+    ui.update(&mut rt, &mut text_system);
+    (ui, rt, text_system, values, group_runs, item_runs)
+}
+
+#[test]
+fn a_depth_limit_splits_outer_candidates_and_merges_inner_ones() {
+    // (mode, split scopes, groups re-run and items re-run after one value changes)
+    for (mode, scopes, groups, items) in [
+        (Mode::Coarse, 0, 2, 6),
+        (Mode::SplitToDepth(0), 0, 2, 6),
+        (Mode::SplitToDepth(1), 2, 1, 3),
+        (Mode::SplitToDepth(2), 8, 0, 1),
+        (Mode::Fine, 8, 0, 1),
+    ] {
+        let (mut ui, mut rt, mut text_system, values, group_runs, item_runs) = nested(mode);
+        assert_eq!(ui.scopes(), scopes, "{mode:?}");
+        assert_eq!((group_runs.get(), item_runs.get()), (2, 6), "{mode:?}");
+        values[4].set(&mut rt, 40);
+        ui.update(&mut rt, &mut text_system);
+        assert_eq!((group_runs.get() - 2, item_runs.get() - 6), (groups, items), "{mode:?}");
+        assert_eq!(ui.texts(), ["0", "1", "2", "3", "40", "5"], "{mode:?}");
+        // A second change behaves the same: depth is tracked across re-runs.
+        values[0].set(&mut rt, 7);
+        ui.update(&mut rt, &mut text_system);
+        assert_eq!(
+            (group_runs.get() - 2, item_runs.get() - 6),
+            (groups * 2, items * 2),
+            "{mode:?}"
+        );
+    }
+}

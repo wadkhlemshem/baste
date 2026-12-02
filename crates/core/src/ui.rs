@@ -25,6 +25,10 @@ pub enum Mode {
     /// Every candidate is split: each re-runs by itself when a signal it
     /// read changes.
     Fine,
+    /// A fixed configuration in between, for measuring: candidates nested
+    /// fewer than this many candidates deep are split, and the rest merged.
+    /// `SplitToDepth(0)` behaves as `Coarse`.
+    SplitToDepth(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,6 +50,8 @@ enum NodeKind {
 /// A split boundary, kept on the node its view produced.
 struct ScopeData<S> {
     id: ScopeId,
+    /// How many candidates enclose this one.
+    depth: u8,
     def: ScopeEl<S>,
 }
 
@@ -117,6 +123,8 @@ pub struct Ui<S> {
     root: Option<NodeId>,
     root_view: Option<RootView<S>>,
     root_scope: Option<ScopeId>,
+    /// How many candidates enclose the element being created or patched.
+    depth: u8,
     /// The node each split scope lives on.
     scope_nodes: HashMap<ScopeId, NodeId>,
     layout: LayoutTree,
@@ -140,6 +148,7 @@ impl<S: 'static> Ui<S> {
             root: None,
             root_view: None,
             root_scope: None,
+            depth: 0,
             scope_nodes: HashMap::new(),
             layout: LayoutTree::new(),
             width,
@@ -180,6 +189,15 @@ impl<S: 'static> Ui<S> {
 
     fn node_mut(&mut self, id: NodeId) -> &mut Node<S> {
         self.nodes[id.0 as usize].as_mut().expect("node is alive")
+    }
+
+    /// Whether a candidate at the current nesting depth is split.
+    fn splits(&self) -> bool {
+        match self.mode {
+            Mode::Coarse => false,
+            Mode::Fine => true,
+            Mode::SplitToDepth(depth) => self.depth < depth,
+        }
     }
 
     // ---- Build: patch the retained tree to match new elements.
@@ -253,9 +271,16 @@ impl<S: 'static> Ui<S> {
     fn rerun(&mut self, node: NodeId, cx: &mut Cx<'_>) {
         let data = self.node_mut(node).scope.take().expect("a scope lives on this node");
         let (key, parent) = (self.node(node).key, self.node(node).parent);
-        let el = cx.rt.run(data.id, |rt| data.def.view(rt));
         self.stats.scopes_run += 1;
-        let now = self.patch(node, el, key, cx);
+        self.depth = data.depth + 1;
+        // The patch runs inside the scope, so that merged candidates below
+        // it subscribe this scope to what they read.
+        let text = &mut *cx.text;
+        let now = cx.rt.run(data.id, |rt| {
+            let el = data.def.view(rt);
+            self.patch(node, el, key, &mut Cx { rt, text })
+        });
+        self.depth = 0;
         self.scope_nodes.insert(data.id, now);
         self.node_mut(now).scope = Some(data);
         if now == node {
@@ -281,22 +306,27 @@ impl<S: 'static> Ui<S> {
     fn create(&mut self, el: El<S>, key: Option<u64>, cx: &mut Cx<'_>) -> NodeId {
         let (kind, children) = match el.kind {
             Kind::Scope(scope) => {
-                return match self.mode {
-                    Mode::Coarse => {
-                        let inner = scope.view(cx.rt);
-                        self.create(inner, key, cx)
-                    }
-                    Mode::Fine => {
-                        let id = cx.rt.create_scope();
-                        let inner = cx.rt.run(id, |rt| scope.view(rt));
-                        self.stats.scopes_run += 1;
-                        let node = self.create(inner, key, cx);
-                        debug_assert!(self.node(node).scope.is_none(), "a scope's view returned another scope");
-                        self.node_mut(node).scope = Some(ScopeData { id, def: scope });
-                        self.scope_nodes.insert(id, node);
-                        node
-                    }
+                let depth = self.depth;
+                let node = if self.splits() {
+                    let id = cx.rt.create_scope();
+                    self.stats.scopes_run += 1;
+                    self.depth = depth + 1;
+                    let text = &mut *cx.text;
+                    let node = cx.rt.run(id, |rt| {
+                        let inner = scope.view(rt);
+                        self.create(inner, key, &mut Cx { rt, text })
+                    });
+                    debug_assert!(self.node(node).scope.is_none(), "a scope's view returned another scope");
+                    self.node_mut(node).scope = Some(ScopeData { id, depth, def: scope });
+                    self.scope_nodes.insert(id, node);
+                    node
+                } else {
+                    let inner = scope.view(cx.rt);
+                    self.depth = depth + 1;
+                    self.create(inner, key, cx)
                 };
+                self.depth = depth;
+                return node;
             }
             Kind::Children(children) => (
                 NodeKind::Children,
@@ -389,9 +419,12 @@ impl<S: 'static> Ui<S> {
     /// kinds. Returns the node that now stands for `el`.
     fn patch(&mut self, id: NodeId, el: El<S>, key: Option<u64>, cx: &mut Cx<'_>) -> NodeId {
         let el = match el.kind {
-            Kind::Scope(scope) if self.mode == Mode::Coarse => {
+            Kind::Scope(scope) if !self.splits() => {
                 let inner = scope.view(cx.rt);
-                return self.patch(id, inner, key, cx);
+                self.depth += 1;
+                let now = self.patch(id, inner, key, cx);
+                self.depth -= 1;
+                return now;
             }
             Kind::Scope(scope) => {
                 let Some(mut data) = self.node_mut(id).scope.take() else {
@@ -415,9 +448,14 @@ impl<S: 'static> Ui<S> {
                     return id;
                 }
                 data.def = scope;
-                let inner = cx.rt.run(data.id, |rt| data.def.view(rt));
                 self.stats.scopes_run += 1;
-                let now = self.patch(id, inner, key, cx);
+                self.depth += 1;
+                let text = &mut *cx.text;
+                let now = cx.rt.run(data.id, |rt| {
+                    let inner = data.def.view(rt);
+                    self.patch(id, inner, key, &mut Cx { rt, text })
+                });
+                self.depth -= 1;
                 self.scope_nodes.insert(data.id, now);
                 self.node_mut(now).scope = Some(data);
                 return now;

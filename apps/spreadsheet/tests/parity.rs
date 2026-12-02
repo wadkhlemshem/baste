@@ -21,7 +21,7 @@ fn check(virtualized: bool) {
             iced.run(&script, &mut Recorder::new());
             let expected = iced.model().observable();
             let mut pixels = Vec::new();
-            for mode in [Mode::Coarse, Mode::Fine] {
+            for mode in [Mode::Coarse, Mode::Fine, Mode::SplitToDepth(1), Mode::SplitToDepth(2)] {
                 let mut engine = EngineDriver::new(workload.config, mode);
                 engine.run(&script, &mut Recorder::new());
                 let actual = engine.model().observable();
@@ -46,11 +46,13 @@ fn check(virtualized: bool) {
                 pixels.push(engine.screenshot());
             }
             // Which boundaries are active must not change what is drawn.
-            assert!(
-                pixels[0] == pixels[1],
-                "{}: coarse and fine drew different pixels after {upto} frames",
-                workload.name
-            );
+            for other in &pixels[1..] {
+                assert!(
+                    pixels[0] == *other,
+                    "{}: two modes drew different pixels after {upto} frames",
+                    workload.name
+                );
+            }
         }
     }
 }
@@ -79,7 +81,7 @@ fn input_in_the_very_first_frame_is_handled() {
     script.frame([Input::Key(Key::Char('4')), Input::Key(Key::Char('2'))]);
     let mut iced = IcedDriver::new(config);
     iced.run(&script, &mut Recorder::new());
-    for mode in [Mode::Coarse, Mode::Fine] {
+    for mode in [Mode::Coarse, Mode::Fine, Mode::SplitToDepth(1), Mode::SplitToDepth(2)] {
         let mut engine = EngineDriver::new(config, mode);
         engine.run(&script, &mut Recorder::new());
         assert_eq!(engine.model().editing().map(|(_, buffer)| buffer), Some("42"));

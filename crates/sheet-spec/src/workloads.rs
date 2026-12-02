@@ -153,6 +153,39 @@ pub fn all(rows: usize, virtualized: bool) -> Vec<Workload> {
     }
     add("resize", base, s);
 
+    // A session: every kind of interaction in turn, several times over. No
+    // single frame time describes it; what counts is the total.
+    let mut s = script();
+    for round in 0..5 {
+        for i in 0..30 {
+            let at = round * 30 + i;
+            let (x, y) = cell_center((at / COLS as usize) % 30, (at % COLS as usize) as u16);
+            s.frame([Input::CursorMoved { x, y }]);
+        }
+        // Type into a cell nothing depends on, then into the source cell.
+        for (row, col) in [(3, 3), (0, 0)] {
+            s.frame(click(cell_center(row, col)));
+            for digit in (round + 2).to_string().chars().chain("57".chars()) {
+                s.frame([Input::Key(Key::Char(digit))]);
+            }
+            s.frame([Input::Key(Key::Enter)]);
+        }
+        for _ in 0..2 {
+            s.frame(click(header_center(5)));
+        }
+        let (x, y) = cell_center(10, 5);
+        s.frame([Input::CursorMoved { x, y }]);
+        for lines in [1.0, -1.0] {
+            for _ in 0..10 {
+                s.frame([Input::Scroll { lines }]);
+            }
+        }
+        for button in [Button::Sheet2, Button::Sheet1, Button::InsertRow, Button::DeleteRow] {
+            s.frame(click(button.center()));
+        }
+    }
+    add("mixed", base, s);
+
     out
 }
 
@@ -192,7 +225,7 @@ mod tests {
     #[test]
     fn every_workload_has_frames_to_count_and_a_unique_name() {
         let workloads: Vec<Workload> = [true, false].into_iter().flat_map(|v| all(100, v)).collect();
-        assert_eq!(workloads.len(), 2 * 13);
+        assert_eq!(workloads.len(), 2 * 14);
         let mut names: Vec<&str> = workloads.iter().map(|w| w.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();

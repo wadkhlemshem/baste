@@ -26,6 +26,8 @@ pub struct Summary {
     pub cpu_p50: Duration,
     pub cpu_p95: Duration,
     pub cpu_p99: Duration,
+    /// [`Sample::cpu`] added up over the measured frames.
+    pub cpu_sum: Duration,
     /// Frames whose total exceeded the 60 Hz budget.
     pub missed_60hz: usize,
     /// Frames whose total exceeded the 144 Hz budget.
@@ -57,6 +59,7 @@ impl Summary {
             cpu_p50: percentile(&cpu, 50.0),
             cpu_p95: percentile(&cpu, 95.0),
             cpu_p99: percentile(&cpu, 99.0),
+            cpu_sum: cpu.iter().sum(),
             missed_60hz: totals.iter().filter(|t| **t > BUDGET_60HZ).count(),
             missed_144hz: totals.iter().filter(|t| **t > BUDGET_144HZ).count(),
             stage_p50: std::array::from_fn(|i| percentile(&sorted_by(&|s| s.stages[i]), 50.0)),
@@ -108,6 +111,7 @@ mod tests {
         assert_eq!(s.missed_144hz, 2);
         assert_eq!(s.stage_p50[0], ms(7));
         assert_eq!((s.cpu_p50, s.cpu_p99), (ms(6), ms(19)));
+        assert_eq!(s.cpu_sum, ms(25));
         assert_eq!(Summary::of(&[sample(1, false)]), None);
     }
 }

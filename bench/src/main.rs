@@ -71,6 +71,12 @@ enum Mode {
     /// The engine with every candidate boundary split: a change re-runs only
     /// the scopes that read what changed.
     Fine,
+    /// The engine with only the grid's candidate split: a fixed
+    /// configuration between the two, for comparison.
+    Split1,
+    /// The engine with the grid and each row split, and cells merged into
+    /// their rows.
+    Split2,
 }
 
 /// What the runner needs from an implementation besides playing scripts.
@@ -245,6 +251,12 @@ fn main() -> std::io::Result<()> {
         Mode::Fine => run(args, "fine", |config| {
             EngineDriver::new(config, spreadsheet::Mode::Fine)
         }),
+        Mode::Split1 => run(args, "split1", |config| {
+            EngineDriver::new(config, spreadsheet::Mode::SplitToDepth(1))
+        }),
+        Mode::Split2 => run(args, "split2", |config| {
+            EngineDriver::new(config, spreadsheet::Mode::SplitToDepth(2))
+        }),
     }
 }
 
@@ -294,7 +306,7 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
     let mut frames_csv = format!("{}\n", harness::CSV_HEADER);
     let mut summary_csv = String::from(
         "workload,frames,p50_ms,p95_ms,p99_ms,max_ms,cpu_p50_ms,cpu_p95_ms,cpu_p99_ms,\
-         missed_60hz,missed_144hz,run_p50_spread_pct,run_cpu_p50_spread_pct",
+         cpu_sum_per_run_ms,missed_60hz,missed_144hz,run_p50_spread_pct,run_cpu_p50_spread_pct",
     );
     for stage in STAGES {
         let _ = write!(summary_csv, ",{}_p50_ms", stage.name());
@@ -337,7 +349,7 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
         );
         let _ = write!(
             summary_csv,
-            "{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.2},{:.2}",
+            "{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.2},{:.2}",
             workload.name,
             s.frames,
             ms(s.p50),
@@ -347,6 +359,7 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
             ms(s.cpu_p50),
             ms(s.cpu_p95),
             ms(s.cpu_p99),
+            ms(s.cpu_sum) / runs.len() as f64,
             s.missed_60hz,
             s.missed_144hz,
             spread,
