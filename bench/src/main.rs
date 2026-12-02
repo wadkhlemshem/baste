@@ -51,6 +51,10 @@ struct Args {
     /// Only run workloads whose name contains one of these, separated by commas.
     #[arg(long)]
     filter: Option<String>,
+    /// Instead of the usual workloads, run the edit workload at each of these
+    /// fan-outs (cells changed per edit), separated by commas.
+    #[arg(long, value_delimiter = ',')]
+    fanouts: Vec<usize>,
     /// Where result directories are created.
     #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/results"))]
     out: PathBuf,
@@ -139,6 +143,8 @@ struct Meta {
     rows: usize,
     runs: usize,
     filter: Option<String>,
+    /// The fan-outs of a fan-out sweep; empty for the usual workloads.
+    fanouts: Vec<usize>,
     lifecycle: Vec<Lifecycle>,
 }
 
@@ -255,7 +261,13 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
     };
     let workloads: Vec<workloads::Workload> = grids
         .iter()
-        .flat_map(|&virtualized| workloads::all(args.rows, virtualized))
+        .flat_map(|&virtualized| {
+            if args.fanouts.is_empty() {
+                workloads::all(args.rows, virtualized)
+            } else {
+                workloads::fanout_sweep(args.rows, virtualized, &args.fanouts)
+            }
+        })
         .filter(|w| {
             args.filter
                 .as_ref()
@@ -382,6 +394,7 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
         rows: args.rows,
         runs: args.runs,
         filter: args.filter,
+        fanouts: args.fanouts,
         lifecycle,
     };
     std::fs::create_dir_all(&dir)?;

@@ -156,6 +156,35 @@ pub fn all(rows: usize, virtualized: bool) -> Vec<Workload> {
     out
 }
 
+/// The edit workload at each of the given fan-outs: how frame time depends
+/// on the number of cells one edit changes. A fan-out must be smaller than
+/// the number of cells in the sheet.
+pub fn fanout_sweep(rows: usize, virtualized: bool, fanouts: &[usize]) -> Vec<Workload> {
+    let grid = if virtualized { "virt" } else { "full" };
+    fanouts
+        .iter()
+        .map(|&fanout| {
+            let mut s = script();
+            for i in 0..REPEATS {
+                s.setup(click(cell_center(0, 0)));
+                digits(&mut s, i + 2);
+                s.frame([Input::Key(Key::Enter)]);
+            }
+            Workload {
+                name: format!("{grid}/edit_fanout_{fanout}"),
+                config: Config {
+                    rows,
+                    virtualized,
+                    fanout: Fanout::Count(fanout),
+                    seed: 1,
+                    feed_per_sec: 0,
+                },
+                script: s,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

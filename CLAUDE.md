@@ -126,7 +126,7 @@ Commands:
 cargo test --workspace --release      # release: the parity tests take minutes in debug
 cargo clippy --workspace --all-targets
 cargo fmt --all
-cargo run --release -p bench -- --mode iced|coarse|fine [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME[,NAME]]
+cargo run --release -p bench -- --mode iced|coarse|fine [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME[,NAME]] [--fanouts N[,N]]
 cargo run --release -p spreadsheet [-- --fine] [-- --unvirtualized]   # the engine app in a window
 cargo run --release -p spreadsheet-iced [-- --unvirtualized]   # the Iced app in a window
 ```
