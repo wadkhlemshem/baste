@@ -94,16 +94,19 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
   median within 2× of Iced's (measured range 0.07× to 1.54×).
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
+- **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
+- **Dashboard port: plan proposed, awaiting approval.** It comes before the controller.
 
 ## 7. Working rules for Claude Code
 
 - Work one milestone at a time. Propose a plan, wait for approval, then implement.
-- Ask before adding dependencies beyond: winit, wgpu, taffy, cosmic-text or parley/swash, tracing (+ tracing-tracy), iced, egui, criterion if useful. Also approved so far: tracing-subscriber, pollster, clap, serde, serde_json, bytemuck.
+- Ask before adding dependencies beyond: winit, wgpu, taffy, cosmic-text or parley/swash, tracing (+ tracing-tracy), iced, egui, criterion if useful. Also approved so far: tracing-subscriber, pollster, clap, serde, serde_json, bytemuck, and bumpalo (for the arena spike only).
 - After any change that could affect performance, run the relevant benchmarks and report the before/after numbers from `bench/results/`.
 - No optimisation without a measurement showing it is needed. Known slow spots are recorded as findings, not fixed on sight.
 - Architecture changes (anything in §3) need explicit approval; parameter changes need numbers.
 - Prefer simple, readable code over cleverness until a measurement says otherwise.
 - Commit when a piece of work is done and tested. Push only when asked.
+- **Before any benchmark run of record, stop and tell the user**, so they can leave the machine alone. Do not start one unannounced. Quick single-run checks while developing are fine.
 
 ## 8. Workspace
 
@@ -215,7 +218,7 @@ M4 (adaptive controller), phase 0 in progress:
 - Tearing down the full grid: `coarse` 13.0 ms, `split1` 16.7 ms, `split2` 22.1 ms, `fine` 25.4 ms. Retained memory per cell differs by under 4% between configurations.
 - So on this app a controller could gain at most about 6% over always using `split2`. Whether to build it depends on a workload that separates the configurations; the user asked for the Zortax dashboard (`github.com/zortax/gui-bench`, Apache-2.0) to be ported for that.
 - The exit check for M4 is agreed in shape, not yet in numbers: compare `adaptive` with the best fixed configuration (not the best of two modes), on frame time, teardown and memory, with the mixed workload's total as the main test.
-- Open with the user: whether the dashboard port is its own milestone, and whether to try allocating elements from a per-frame arena (and whether `bumpalo` may be used).
+- **Decided:** the dashboard port is the next milestone, before any controller work. After it, a time-boxed spike allocates elements from a per-frame arena (`bumpalo` approved), measured on both apps; adopt it only if `coarse`'s build floor falls by at least a third.
 
 Findings recorded, not acted on:
 
