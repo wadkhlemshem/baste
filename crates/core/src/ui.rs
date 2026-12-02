@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use layout::{LayoutId, LayoutTree};
-use render::{Color, Rect, Scene, TextLayout, TextStyle, TextSystem};
+use render::{Color, Quad, Rect, Scene, TextLayout, TextStyle, TextSystem};
 
 use crate::element::{El, Handler, Kind, ScopeEl, ScrollHandler, Style};
 use crate::reactive::{Runtime, ScopeId};
@@ -749,19 +749,36 @@ impl<S: 'static> Ui<S> {
     /// Adds draw commands for everything visible to `scene`.
     pub fn paint(&self, scene: &mut Scene) {
         if let Some(root) = self.root {
-            self.paint_node(root, (0.0, 0.0), scene);
+            // What the cursor is over, for hover styling. Worked out here and
+            // not when the cursor moves, so it is right after a rebuild or a
+            // scroll as well.
+            let hovered = self.cursor.map(|(x, y)| self.hit(x, y)).unwrap_or_default();
+            self.paint_node(root, (0.0, 0.0), &hovered, scene);
         }
     }
 
-    fn paint_node(&self, id: NodeId, origin: (f32, f32), scene: &mut Scene) {
+    fn paint_node(&self, id: NodeId, origin: (f32, f32), hovered: &[NodeId], scene: &mut Scene) {
         let node = self.node(id);
         let rect = self.rect(node, origin);
         if !scene.is_visible(&rect) {
             return;
         }
-        if node.style.background.is_some() || node.style.border.is_some() {
-            let fill = node.style.background.unwrap_or(Color::TRANSPARENT);
-            scene.quad(rect, fill, node.style.border, node.style.radius);
+        let style = &node.style;
+        if let Some(shadow) = style.shadow {
+            scene.shadow(rect, style.radii, shadow);
+        }
+        let background = match style.hover_background {
+            Some(hover) if hovered.contains(&id) => Some(hover),
+            _ => style.background,
+        };
+        if background.is_some() || style.border.is_some() {
+            scene.draw(Quad {
+                rect,
+                fill: background.unwrap_or(Color::TRANSPARENT),
+                border: style.border,
+                radii: style.radii,
+                rotation: style.rotation,
+            });
         }
         if let NodeKind::Text { color, shaped, .. } = &node.kind {
             scene.text(shaped, rect.x, rect.y, *color);
@@ -773,7 +790,7 @@ impl<S: 'static> Ui<S> {
         let origin = self.child_origin(node, &rect);
         let clip = scene.clip();
         for &child in self.children_between(node, origin, (clip.x, clip.y), (clip.right(), clip.bottom())) {
-            self.paint_node(child, origin, scene);
+            self.paint_node(child, origin, hovered, scene);
         }
         if clips {
             scene.pop_clip();
@@ -797,8 +814,10 @@ impl<S: 'static> Ui<S> {
             origin = self.child_origin(node, &rect);
             // The point as the smallest span that contains it.
             let near = self.children_between(node, origin, (x, y), (x.next_up(), y.next_up()));
+            // Later children are drawn over earlier ones, so they are hit first.
             next = near
                 .iter()
+                .rev()
                 .copied()
                 .find(|&child| self.rect(self.node(child), origin).contains(x, y));
         }

@@ -98,6 +98,30 @@ pub struct Border {
     pub color: Color,
 }
 
+/// A soft shadow under a rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    /// How far the shadow is shifted from the rectangle.
+    pub x: f32,
+    pub y: f32,
+    /// How far the shadow fades beyond its edge.
+    pub blur: f32,
+    pub color: Color,
+}
+
+/// A rectangle to draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quad {
+    pub rect: Rect,
+    pub fill: Color,
+    pub border: Option<Border>,
+    /// Corner radii: top-left, top-right, bottom-right, bottom-left. A radius
+    /// of half the size or more gives a circle or a pill.
+    pub radii: [f32; 4],
+    /// Turned about its centre by this many turns, clockwise.
+    pub rotation: f32,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct Instance {
@@ -106,7 +130,7 @@ struct Instance {
     color: [f32; 4],
     border_color: [f32; 4],
     uv: [f32; 4],
-    /// Corner radius, border width, kind (0 quad, 1 glyph), unused.
+    /// Border width, rotation in radians, kind (0 quad, 1 glyph, 2 shadow), blur.
     params: [f32; 4],
 }
 
@@ -157,19 +181,44 @@ impl Scene {
         !self.clip().intersect(rect).is_empty()
     }
 
+    /// A rectangle with the same radius at every corner.
     pub fn quad(&mut self, rect: Rect, fill: Color, border: Option<Border>, radius: f32) {
+        self.draw(Quad {
+            rect,
+            fill,
+            border,
+            radii: [radius; 4],
+            rotation: 0.0,
+        });
+    }
+
+    pub fn draw(&mut self, quad: Quad) {
         let clip = self.clip();
-        let border = border.unwrap_or(Border {
+        let border = quad.border.unwrap_or(Border {
             width: 0.0,
             color: Color::TRANSPARENT,
         });
         self.commands.push(Command::Quad(Instance {
-            rect: [rect.x, rect.y, rect.width, rect.height],
+            rect: [quad.rect.x, quad.rect.y, quad.rect.width, quad.rect.height],
             clip: [clip.x, clip.y, clip.right(), clip.bottom()],
-            color: fill.array(),
+            color: quad.fill.array(),
             border_color: border.color.array(),
-            uv: [0.0; 4],
-            params: [radius, border.width, 0.0, 0.0],
+            uv: quad.radii,
+            params: [border.width, quad.rotation * std::f32::consts::TAU, 0.0, 0.0],
+        }));
+    }
+
+    /// The shadow of a rectangle with the given corner radii. Draw it before
+    /// the rectangle.
+    pub fn shadow(&mut self, rect: Rect, radii: [f32; 4], shadow: Shadow) {
+        let clip = self.clip();
+        self.commands.push(Command::Quad(Instance {
+            rect: [rect.x + shadow.x, rect.y + shadow.y, rect.width, rect.height],
+            clip: [clip.x, clip.y, clip.right(), clip.bottom()],
+            color: shadow.color.array(),
+            border_color: [0.0; 4],
+            uv: radii,
+            params: [0.0, 0.0, 2.0, shadow.blur],
         }));
     }
 

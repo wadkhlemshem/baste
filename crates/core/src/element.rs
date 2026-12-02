@@ -4,7 +4,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use layout::{Align, Dim, Direction, LayoutStyle, Padding};
-use render::{Border, Color, TextStyle};
+use render::{Border, Color, Shadow, TextStyle};
 
 use crate::reactive::Runtime;
 
@@ -15,8 +15,15 @@ pub(crate) type ScrollHandler<S> = Rc<dyn Fn(&mut S, f32)>;
 pub struct Style {
     pub layout: LayoutStyle,
     pub background: Option<Color>,
+    /// The background while the cursor is over the element, if it differs.
+    pub hover_background: Option<Color>,
     pub border: Option<Border>,
-    pub radius: f32,
+    /// Corner radii: top-left, top-right, bottom-right, bottom-left.
+    pub radii: [f32; 4],
+    pub shadow: Option<Shadow>,
+    /// Turned about its centre by this many turns. Only the element's own
+    /// box turns, not its children.
+    pub rotation: f32,
 }
 
 pub(crate) enum Kind<S> {
@@ -236,8 +243,35 @@ impl<S> El<S> {
         self
     }
 
+    /// The same radius at every corner. Half the size or more gives a
+    /// circle or a pill.
     pub fn radius(mut self, radius: f32) -> Self {
-        self.style.radius = radius;
+        self.style.radii = [radius; 4];
+        self
+    }
+
+    /// A radius per corner: top-left, top-right, bottom-right, bottom-left.
+    pub fn radii(mut self, radii: [f32; 4]) -> Self {
+        self.style.radii = radii;
+        self
+    }
+
+    pub fn shadow(mut self, shadow: Shadow) -> Self {
+        self.style.shadow = Some(shadow);
+        self
+    }
+
+    /// Turns the element's own box about its centre, in turns.
+    pub fn rotation(mut self, turns: f32) -> Self {
+        self.style.rotation = turns;
+        self
+    }
+
+    /// The background while the cursor is over the element. This is the
+    /// engine's doing, with no handler and no rebuild: only the next paint
+    /// differs.
+    pub fn hover_background(mut self, color: Color) -> Self {
+        self.style.hover_background = Some(color);
         self
     }
 

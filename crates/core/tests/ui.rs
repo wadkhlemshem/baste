@@ -1,4 +1,4 @@
-use baste_core::{BuildStats, Color, El, Event, Mode, Runtime, Ui, column, keyed_column, row, scroll, text};
+use baste_core::{BuildStats, Color, El, Event, Mode, Runtime, Shadow, Ui, column, keyed_column, row, scroll, text};
 use render::{Scene, TextSystem};
 
 /// App state for these tests: a log of what handlers ran.
@@ -373,4 +373,46 @@ fn wrapping_text_takes_the_lines_its_width_needs() {
     assert_eq!(lines_at(&mut f, 2000.0), 1);
     // Painting uses the wrapped shape: one command, as for any text.
     assert_eq!(f.commands(), 1);
+}
+
+#[test]
+fn a_shadow_adds_a_draw_command_under_its_element() {
+    let mut f = Fixture::new();
+    let shadow = Shadow {
+        x: 0.0,
+        y: 4.0,
+        blur: 12.0,
+        color: Color::BLACK,
+    };
+    f.build(column([row::<Log>([])
+        .width(100.0)
+        .height(50.0)
+        .background(Color::WHITE)
+        .radius(12.0)
+        .shadow(shadow)]));
+    assert_eq!(f.commands(), 2);
+}
+
+#[test]
+fn an_absolute_element_lies_over_the_others_and_takes_their_presses() {
+    let mut f = Fixture::new();
+    let under = row::<Log>([])
+        .width(300.0)
+        .height(100.0)
+        .on_press(|log: &mut Log| log.push("under".into()));
+    let over = row::<Log>([])
+        .width(100.0)
+        .height(40.0)
+        .absolute(150.0, 30.0)
+        .on_press(|log: &mut Log| log.push("over".into()));
+    let below = row::<Log>([])
+        .width(300.0)
+        .height(50.0)
+        .on_press(|log: &mut Log| log.push("below".into()));
+    f.build(column([under, over, below]));
+    f.click(160.0, 40.0);
+    f.click(20.0, 40.0);
+    // The absolute element takes no room: the next one follows the first.
+    f.click(20.0, 120.0);
+    assert_eq!(f.log, ["over", "under", "below"]);
 }

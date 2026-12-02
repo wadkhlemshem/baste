@@ -1,6 +1,6 @@
 //! Renders small scenes off screen and checks pixels. Needs a GPU adapter.
 
-use render::{Border, Color, Gpu, OffscreenTarget, Rect, Renderer, Scene, TextStyle, TextSystem};
+use render::{Border, Color, Gpu, OffscreenTarget, Quad, Rect, Renderer, Scene, Shadow, TextStyle, TextSystem};
 
 const W: u32 = 200;
 const H: u32 = 100;
@@ -210,4 +210,103 @@ fn text_wraps_to_a_width_and_bold_is_wider_than_regular() {
         20.0,
         "empty text still has a line"
     );
+}
+
+#[test]
+fn each_corner_has_its_own_radius() {
+    let mut f = Fixture::new();
+    let mut scene = Scene::new(W as f32, H as f32);
+    // Rounded at the top only, like a table header inside a card.
+    scene.draw(Quad {
+        rect: Rect::new(20.0, 10.0, 80.0, 60.0),
+        fill: RED,
+        border: None,
+        radii: [16.0, 16.0, 0.0, 0.0],
+        rotation: 0.0,
+    });
+    let pixels = f.draw(&scene);
+    assert_eq!(pixel(&pixels, 20, 10), WHITE_PX);
+    assert_eq!(pixel(&pixels, 99, 10), WHITE_PX);
+    assert_eq!(pixel(&pixels, 20, 69), RED_PX);
+    assert_eq!(pixel(&pixels, 99, 69), RED_PX);
+    assert_eq!(pixel(&pixels, 60, 10), RED_PX);
+}
+
+#[test]
+fn a_radius_of_half_the_size_draws_a_circle() {
+    let mut f = Fixture::new();
+    let mut scene = Scene::new(W as f32, H as f32);
+    scene.quad(Rect::new(20.0, 20.0, 40.0, 40.0), BLUE, None, 20.0);
+    let pixels = f.draw(&scene);
+    assert_eq!(pixel(&pixels, 40, 40), BLUE_PX);
+    assert_eq!(pixel(&pixels, 21, 40), BLUE_PX);
+    assert_eq!(pixel(&pixels, 40, 58), BLUE_PX);
+    // 26 px from the centre along the diagonal is outside the circle.
+    assert_eq!(pixel(&pixels, 22, 22), WHITE_PX);
+    assert_eq!(pixel(&pixels, 58, 58), WHITE_PX);
+}
+
+#[test]
+fn a_shadow_fades_out_beyond_its_rectangle() {
+    let mut f = Fixture::new();
+    let mut scene = Scene::new(W as f32, H as f32);
+    let rect = Rect::new(60.0, 20.0, 80.0, 40.0);
+    scene.shadow(
+        rect,
+        [8.0; 4],
+        Shadow {
+            x: 0.0,
+            y: 4.0,
+            blur: 12.0,
+            color: Color { a: 0.5, ..Color::BLACK },
+        },
+    );
+    scene.quad(rect, Color::WHITE, None, 8.0);
+    let pixels = f.draw(&scene);
+    let grey = |x: u32, y: u32| pixel(&pixels, x, y)[0];
+    assert_eq!(grey(100, 40), 255, "the card covers the shadow");
+    // Below the card the shadow shows, darker near the card than further out.
+    assert!(grey(100, 62) < grey(100, 70), "{} {}", grey(100, 62), grey(100, 70));
+    assert!(grey(100, 62) < 250 && grey(100, 62) > 120, "{}", grey(100, 62));
+    assert_eq!(grey(100, 80), 255, "gone a blur beyond the shifted edge");
+    assert_eq!(grey(30, 40), 255);
+}
+
+#[test]
+fn a_turned_square_covers_its_diamond() {
+    let mut f = Fixture::new();
+    let quad = |rotation| Quad {
+        rect: Rect::new(80.0, 30.0, 40.0, 40.0),
+        fill: RED,
+        border: None,
+        radii: [0.0; 4],
+        rotation,
+    };
+    let mut upright = Scene::new(W as f32, H as f32);
+    upright.draw(quad(0.0));
+    let pixels = f.draw(&upright);
+    assert_eq!(pixel(&pixels, 82, 32), RED_PX);
+    assert_eq!(pixel(&pixels, 100, 26), WHITE_PX);
+
+    // An eighth of a turn: the corners point up, down, left and right.
+    let mut turned = Scene::new(W as f32, H as f32);
+    turned.draw(quad(0.125));
+    let pixels = f.draw(&turned);
+    assert_eq!(pixel(&pixels, 100, 50), RED_PX);
+    assert_eq!(
+        pixel(&pixels, 82, 32),
+        WHITE_PX,
+        "the upright corner is outside the diamond"
+    );
+    assert_eq!(
+        pixel(&pixels, 100, 26),
+        RED_PX,
+        "the diamond's top point is above the upright square"
+    );
+    assert_eq!(pixel(&pixels, 124, 50), RED_PX);
+
+    // A whole turn is no turn.
+    let mut full = Scene::new(W as f32, H as f32);
+    full.draw(quad(1.0));
+    assert_eq!(pixel(&f.draw(&full), 82, 32), RED_PX);
 }

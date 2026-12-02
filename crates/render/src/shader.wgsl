@@ -1,5 +1,5 @@
-// One pipeline draws everything: rounded rectangles with borders, and glyphs
-// from the atlas. Instances are drawn in order, and each carries its own clip
+// One pipeline draws everything: rounded rectangles with borders, their soft
+// shadows, and glyphs from the atlas. Instances are drawn in order, and each carries its own clip
 // rectangle, so a whole frame is a single draw call with no state changes.
 
 struct Globals {
@@ -16,14 +16,16 @@ struct Instance {
     @location(1) clip: vec4<f32>,         // left, top, right, bottom in pixels
     @location(2) color: vec4<f32>,
     @location(3) border_color: vec4<f32>,
-    @location(4) uv: vec4<f32>,           // glyphs: atlas left, top, right, bottom in texels
-    @location(5) params: vec4<f32>,       // corner radius, border width, kind (0 quad, 1 glyph), unused
+    @location(4) uv: vec4<f32>,           // glyphs: atlas left, top, right, bottom in texels;
+                                          // otherwise corner radii: top-left, top-right, bottom-right, bottom-left
+    @location(5) params: vec4<f32>,       // border width, rotation in radians, kind (0 quad, 1 glyph, 2 shadow), blur
 };
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
     @location(0) local: vec2<f32>,        // pixels from the rectangle's centre
     @location(1) uv: vec2<f32>,
+    @location(7) @interpolate(flat) radii: vec4<f32>,
     @location(2) @interpolate(flat) half_size: vec2<f32>,
     @location(3) @interpolate(flat) clip: vec4<f32>,
     @location(4) @interpolate(flat) color: vec4<f32>,
@@ -34,7 +36,16 @@ struct Varyings {
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, instance: Instance) -> Varyings {
     let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
-    let pixel = instance.rect.xy + corner * instance.rect.zw;
+    // A shadow reaches beyond its rectangle by its blur, and a turned
+    // rectangle beyond its upright one by at most half its diagonal.
+    var grow = vec2<f32>(0.0);
+    if instance.params.z > 1.5 {
+        grow = vec2<f32>(instance.params.w);
+    } else if instance.params.y != 0.0 {
+        grow = vec2<f32>(length(instance.rect.zw) * 0.5) - instance.rect.zw * 0.5;
+    }
+    let size = instance.rect.zw + grow * 2.0;
+    let pixel = instance.rect.xy - grow + corner * size;
     var out: Varyings;
     out.position = vec4<f32>(
         pixel.x / globals.viewport.x * 2.0 - 1.0,
@@ -42,7 +53,8 @@ fn vertex(@builtin(vertex_index) index: u32, instance: Instance) -> Varyings {
         0.0,
         1.0,
     );
-    out.local = (corner - 0.5) * instance.rect.zw;
+    out.local = (corner - 0.5) * size;
+    out.radii = instance.uv;
     out.uv = mix(instance.uv.xy, instance.uv.zw, corner) / globals.atlas;
     out.half_size = instance.rect.zw * 0.5;
     out.clip = instance.clip;
@@ -50,6 +62,20 @@ fn vertex(@builtin(vertex_index) index: u32, instance: Instance) -> Varyings {
     out.border_color = instance.border_color;
     out.params = instance.params;
     return out;
+}
+
+// The radius of the corner nearest to a point: top-left, top-right,
+// bottom-right, bottom-left.
+fn corner_radius(point: vec2<f32>, radii: vec4<f32>, half_size: vec2<f32>) -> f32 {
+    var radius = radii.x;
+    if point.x >= 0.0 && point.y < 0.0 {
+        radius = radii.y;
+    } else if point.x >= 0.0 {
+        radius = radii.z;
+    } else if point.y >= 0.0 {
+        radius = radii.w;
+    }
+    return min(radius, min(half_size.x, half_size.y));
 }
 
 // Signed distance to a rounded box centred on the origin.
@@ -64,13 +90,23 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if pixel.x < in.clip.x || pixel.y < in.clip.y || pixel.x >= in.clip.z || pixel.y >= in.clip.w {
         discard;
     }
-    if in.params.z > 0.5 {
+    if in.params.z > 0.5 && in.params.z < 1.5 {
         let coverage = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0).r;
         return vec4<f32>(in.color.rgb, in.color.a * coverage);
     }
-    let radius = min(in.params.x, min(in.half_size.x, in.half_size.y));
-    let distance = rounded_box(in.local, in.half_size, radius);
-    let border = in.params.y;
+    var local = in.local;
+    if in.params.y != 0.0 {
+        let c = cos(in.params.y);
+        let s = sin(in.params.y);
+        local = vec2<f32>(c * local.x + s * local.y, c * local.y - s * local.x);
+    }
+    let distance = rounded_box(local, in.half_size, corner_radius(local, in.radii, in.half_size));
+    if in.params.z > 1.5 {
+        // A shadow: opaque well inside the box, gone one blur outside it.
+        let blur = max(in.params.w, 0.001);
+        return vec4<f32>(in.color.rgb, in.color.a * (1.0 - smoothstep(-blur, blur, distance)));
+    }
+    let border = in.params.x;
     var color = in.color;
     if border > 0.0 {
         // 1 inside the border's inner edge, 0 on the border itself.
