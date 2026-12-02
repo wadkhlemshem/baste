@@ -18,7 +18,7 @@ impl Fixture {
     fn new() -> Fixture {
         let gpu = Gpu::headless();
         Fixture {
-            renderer: Renderer::new(&gpu),
+            renderer: Renderer::new(&gpu, render::FORMAT),
             text: TextSystem::new(),
             target: OffscreenTarget::new(&gpu, W, H),
             gpu,

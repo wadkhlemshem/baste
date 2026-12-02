@@ -46,7 +46,7 @@ impl EngineDriver {
             model: Model::new(config),
             ui: Ui::new(WINDOW_WIDTH as f32, WINDOW_HEIGHT as f32),
             text: TextSystem::new(),
-            renderer: Renderer::new(&gpu),
+            renderer: Renderer::new(&gpu, render::FORMAT),
             target: OffscreenTarget::new(&gpu, WINDOW_WIDTH, WINDOW_HEIGHT),
             gpu,
             stale: true,

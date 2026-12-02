@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recalc", "crates/sheet-spec", "crates/harness", "crates/render", "crates/layout", "crates/core", "apps/spreadsheet-iced", "apps/spreadsheet", "bench"]
+members = ["crates/recalc", "crates/sheet-spec", "crates/harness", "crates/render", "crates/layout", "crates/core", "crates/platform", "apps/spreadsheet-iced", "apps/spreadsheet", "bench"]
 
 [workspace.package]
 edition = "2024"
@@ -16,6 +16,7 @@ spreadsheet = { path = "apps/spreadsheet" }
 render = { path = "crates/render" }
 layout = { path = "crates/layout" }
 baste-core = { path = "crates/core" }
+platform = { path = "crates/platform" }
 # wgpu and cosmic-text are pinned to what Iced 0.14 uses, so the GPU layer and
 # text shaping are the same on both sides of a comparison.
 wgpu = "27"

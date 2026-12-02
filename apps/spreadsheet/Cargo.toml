@@ -10,6 +10,7 @@ render.workspace = true
 recalc.workspace = true
 sheet-spec.workspace = true
 harness.workspace = true
+platform.workspace = true
 
 [dev-dependencies]
 spreadsheet-iced.workspace = true

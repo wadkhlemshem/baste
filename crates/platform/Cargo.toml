@@ -1,0 +1,12 @@
+[package]
+name = "platform"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+baste-core.workspace = true
+render.workspace = true
+wgpu.workspace = true
+# The version Iced 0.14 uses.
+winit = "0.30"

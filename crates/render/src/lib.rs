@@ -199,6 +199,7 @@ impl Scene {
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    pub adapter: wgpu::Adapter,
     /// Adapter name and backend, for describing the machine.
     pub description: String,
 }
@@ -220,6 +221,7 @@ impl Gpu {
             device,
             queue,
             description: format!("{} ({:?})", info.name, info.backend),
+            adapter,
         }
     }
 
@@ -252,7 +254,8 @@ impl Gpu {
     }
 }
 
-/// The pixel format every target uses: sRGB bytes written without conversion.
+/// The pixel format of off-screen targets: sRGB bytes written without
+/// conversion. A window should likewise pick a format that is not `*Srgb`.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// A texture to render into when there is no window.
@@ -350,7 +353,8 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(gpu: &Gpu) -> Renderer {
+    /// A renderer for targets of the given pixel format.
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Renderer {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let atlas = Atlas::new(device);
@@ -442,7 +446,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("fragment"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT,
+                    format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -479,7 +483,7 @@ impl Renderer {
         })
     }
 
-    /// Draws `scene` into `target`, which must use [`FORMAT`], and submits the
+    /// Draws `scene` into `target`, which must have the renderer's format, and submits the
     /// work. Glyphs drawn for the first time are rasterized here.
     pub fn render(
         &mut self,
