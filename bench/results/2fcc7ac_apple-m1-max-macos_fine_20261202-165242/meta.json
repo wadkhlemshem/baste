@@ -1,0 +1,25 @@
+{
+  "commit": "2fcc7ac",
+  "dirty": false,
+  "mode": "fine",
+  "machine": {
+    "cpu": "Apple M1 Max",
+    "os": "macos",
+    "arch": "aarch64",
+    "gpu": "Apple M1 Max (Metal)"
+  },
+  "utc": "20261202-165242",
+  "rows": 10000,
+  "runs": 5,
+  "filter": "hover,typing,edit_fanout_0",
+  "lifecycle": [
+    {
+      "grid": "full",
+      "cells": 120000,
+      "first_frame_ms": 379.838,
+      "teardown_ms": 131.244958,
+      "retained_bytes_per_cell": 3471.8012,
+      "peak_bytes_per_cell": 3528.7819666666664
+    }
+  ]
+}
