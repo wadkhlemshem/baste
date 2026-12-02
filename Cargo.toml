@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recalc", "crates/sheet-spec", "crates/harness", "apps/spreadsheet-iced", "bench"]
+members = ["crates/recalc", "crates/sheet-spec", "crates/harness", "crates/render", "apps/spreadsheet-iced", "bench"]
 
 [workspace.package]
 edition = "2024"
@@ -12,6 +12,13 @@ recalc = { path = "crates/recalc" }
 sheet-spec = { path = "crates/sheet-spec" }
 harness = { path = "crates/harness" }
 spreadsheet-iced = { path = "apps/spreadsheet-iced" }
+render = { path = "crates/render" }
+# wgpu and cosmic-text are pinned to what Iced 0.14 uses, so the GPU layer and
+# text shaping are the same on both sides of a comparison.
+wgpu = "27"
+cosmic-text = "0.15"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 

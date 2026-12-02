@@ -1,0 +1,11 @@
+[package]
+name = "render"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+cosmic-text.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
