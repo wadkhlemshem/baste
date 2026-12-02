@@ -172,6 +172,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sheet-spec",
+ "spreadsheet",
  "spreadsheet-iced",
  "tracing",
  "tracing-subscriber",
@@ -2313,6 +2314,7 @@ dependencies = [
 name = "sheet-spec"
 version = "0.0.0"
 dependencies = [
+ "harness",
  "recalc",
 ]
 
@@ -2489,6 +2491,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eda41003dc44290527a59b13432d4a0379379fa074b70174882adfbdfd917844"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "spreadsheet"
+version = "0.0.0"
+dependencies = [
+ "baste-core",
+ "harness",
+ "recalc",
+ "render",
+ "sheet-spec",
+ "spreadsheet-iced",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

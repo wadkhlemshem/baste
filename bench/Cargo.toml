@@ -12,6 +12,7 @@ tracy = ["dep:tracing-tracy"]
 harness.workspace = true
 sheet-spec.workspace = true
 spreadsheet-iced.workspace = true
+spreadsheet.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-tracy = { version = "0.12", optional = true }

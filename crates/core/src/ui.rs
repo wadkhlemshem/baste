@@ -84,6 +84,9 @@ pub struct Ui<S> {
     cursor: Option<(f32, f32)>,
     /// The node whose `on_enter` ran last and that the cursor is still over.
     entered: Option<NodeId>,
+    /// A scroll element moved content under the cursor since hover was last
+    /// worked out.
+    hover_stale: bool,
     stats: BuildStats,
 }
 
@@ -98,6 +101,7 @@ impl<S: 'static> Ui<S> {
             height,
             cursor: None,
             entered: None,
+            hover_stale: false,
             stats: BuildStats::default(),
         }
     }
@@ -432,6 +436,20 @@ impl<S: 'static> Ui<S> {
         path
     }
 
+    /// After a scroll element has scrolled, the cursor may be over something
+    /// else without having moved. This works that out, as if the cursor had
+    /// just arrived where it is, and returns the `on_enter` handler to run.
+    ///
+    /// Only scroll elements trigger this. Content that an app moves under the
+    /// cursor by rebuilding does not, which matches Iced.
+    pub fn settle_hover(&mut self) -> Option<Action<S>> {
+        if !std::mem::take(&mut self.hover_stale) {
+            return None;
+        }
+        let (x, y) = self.cursor?;
+        self.route(Event::CursorMoved { x, y })
+    }
+
     /// Finds what an event means: scrolls a scroll element, or returns the
     /// app's handler to run. Uses the positions from the last layout.
     pub fn route(&mut self, event: Event) -> Option<Action<S>> {
@@ -467,6 +485,7 @@ impl<S: 'static> Ui<S> {
                     if let NodeKind::Scroll { offset } = &mut self.node_mut(id).kind {
                         *offset = (*offset + lines * PIXELS_PER_LINE).clamp(0.0, max);
                     }
+                    self.hover_stale = true;
                     return None;
                 }
                 None

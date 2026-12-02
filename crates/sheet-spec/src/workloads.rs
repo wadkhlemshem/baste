@@ -2,8 +2,8 @@
 //! script. They use only real input events aimed at the shared screen
 //! geometry, so the same scripts run against every implementation of the app.
 
+use crate::{Button, COLS, Config, Fanout, WINDOW_HEIGHT, WINDOW_WIDTH, cell_center, header_center};
 use harness::{Input, Key, Script, click};
-use sheet_spec::{Button, COLS, Config, Fanout, WINDOW_HEIGHT, WINDOW_WIDTH, cell_center, header_center};
 
 pub struct Workload {
     pub name: String,

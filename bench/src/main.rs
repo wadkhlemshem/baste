@@ -9,8 +9,6 @@
 //! - `meta.json`: commit, machine, mode, parameters, and creation, teardown
 //!   and memory figures per grid variant
 
-mod workloads;
-
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
@@ -19,6 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use clap::{Parser, ValueEnum};
 use harness::{Driver, Recorder, STAGES, Sample, Script, StageLayer, Summary, alloc, percentile};
 use serde::Serialize;
+use sheet_spec::Config;
+use sheet_spec::workloads;
+use spreadsheet::EngineDriver;
 use spreadsheet_iced::IcedDriver;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -43,6 +44,8 @@ struct Args {
     /// Rows per sheet.
     #[arg(long, default_value_t = 3000)]
     rows: usize,
+    #[arg(long, value_enum, default_value = "iced")]
+    mode: Mode,
     #[arg(long, value_enum, default_value = "both")]
     grid: Grid,
     /// Only run workloads whose name contains this.
@@ -53,8 +56,55 @@ struct Args {
     out: PathBuf,
 }
 
-/// The app implementation under test. Only Iced exists so far.
-const MODE: &str = "iced";
+/// The app implementation under test.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Mode {
+    /// The Iced version of the app: the external reference.
+    Iced,
+    /// The engine, re-running and diffing the whole view on every change.
+    Coarse,
+}
+
+/// What the runner needs from an implementation besides playing scripts.
+trait Subject: Driver {
+    fn create(config: Config) -> Self;
+    /// GPU adapter name and backend.
+    fn gpu(&self) -> String;
+    /// Cells the app currently builds.
+    fn built_cells(&self) -> usize;
+    /// Drops what the framework retains for the interface between frames.
+    fn drop_ui(&mut self);
+}
+
+impl Subject for IcedDriver {
+    fn create(config: Config) -> Self {
+        IcedDriver::new(config)
+    }
+    fn gpu(&self) -> String {
+        IcedDriver::gpu(self).to_owned()
+    }
+    fn built_cells(&self) -> usize {
+        self.model().built_cells()
+    }
+    fn drop_ui(&mut self) {
+        IcedDriver::drop_ui(self);
+    }
+}
+
+impl Subject for EngineDriver {
+    fn create(config: Config) -> Self {
+        EngineDriver::new(config)
+    }
+    fn gpu(&self) -> String {
+        EngineDriver::gpu(self).to_owned()
+    }
+    fn built_cells(&self) -> usize {
+        self.model().built_cells()
+    }
+    fn drop_ui(&mut self) {
+        EngineDriver::drop_ui(self);
+    }
+}
 
 #[derive(Serialize)]
 struct Machine {
@@ -153,9 +203,9 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-fn lifecycle(rows: usize, virtualized: bool) -> Lifecycle {
+fn lifecycle<D: Subject>(rows: usize, virtualized: bool) -> Lifecycle {
     let config = workloads::all(rows, virtualized).remove(0).config;
-    let mut driver = IcedDriver::new(config);
+    let mut driver = D::create(config);
     let mut one_frame = Script::new();
     one_frame.frame([]);
 
@@ -171,7 +221,7 @@ fn lifecycle(rows: usize, virtualized: bool) -> Lifecycle {
     driver.drop_ui();
     let teardown = start.elapsed();
 
-    let cells = driver.model().built_cells();
+    let cells = driver.built_cells();
     Lifecycle {
         grid: if virtualized { "virt" } else { "full" },
         cells,
@@ -184,7 +234,13 @@ fn lifecycle(rows: usize, virtualized: bool) -> Lifecycle {
 
 fn main() -> std::io::Result<()> {
     let args = Args::parse();
+    match args.mode {
+        Mode::Iced => run::<IcedDriver>(args, "iced"),
+        Mode::Coarse => run::<EngineDriver>(args, "coarse"),
+    }
+}
 
+fn run<D: Subject>(args: Args, mode: &'static str) -> std::io::Result<()> {
     let subscriber = tracing_subscriber::registry().with(StageLayer);
     #[cfg(feature = "tracy")]
     let subscriber = subscriber.with(tracing_tracy::TracyLayer::default());
@@ -208,10 +264,10 @@ fn main() -> std::io::Result<()> {
     let mut runs: Vec<Vec<Vec<Sample>>> = workloads.iter().map(|_| Vec::new()).collect();
     for run in 0..args.runs {
         for (workload, runs) in workloads.iter().zip(&mut runs) {
-            let mut driver = IcedDriver::new(workload.config);
+            let mut driver = D::create(workload.config);
             let mut recorder = Recorder::new();
             driver.run(&workload.script, &mut recorder);
-            gpu = driver.gpu().to_owned();
+            gpu = driver.gpu();
             runs.push(recorder.samples);
         }
         eprintln!("run {} of {} done", run + 1, args.runs);
@@ -286,7 +342,7 @@ fn main() -> std::io::Result<()> {
 
     let lifecycle: Vec<Lifecycle> = grids
         .iter()
-        .map(|&virtualized| lifecycle(args.rows, virtualized))
+        .map(|&virtualized| lifecycle::<D>(args.rows, virtualized))
         .collect();
     println!();
     for l in &lifecycle {
@@ -301,7 +357,7 @@ fn main() -> std::io::Result<()> {
     let cpu = cpu_name();
     let utc = utc_stamp(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default());
     let dir = args.out.join(format!(
-        "{commit}{}_{}-{}_{MODE}_{utc}",
+        "{commit}{}_{}-{}_{mode}_{utc}",
         if dirty { "-dirty" } else { "" },
         slug(&cpu),
         std::env::consts::OS
@@ -309,7 +365,7 @@ fn main() -> std::io::Result<()> {
     let meta = Meta {
         commit,
         dirty,
-        mode: MODE,
+        mode,
         machine: Machine {
             cpu,
             os: std::env::consts::OS,

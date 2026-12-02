@@ -259,3 +259,26 @@ fn a_scroll_element_scrolls_clips_and_culls_its_content() {
     f.send(Event::MouseDown);
     assert_eq!(f.log.last().unwrap(), "press item 7");
 }
+
+#[test]
+fn scrolling_content_under_a_still_cursor_enters_what_is_now_there() {
+    let mut f = Fixture::new();
+    let data = items(&(0..100).collect::<Vec<_>>());
+    let rows = data.iter().map(|(key, label)| {
+        let name = label.clone();
+        (
+            *key,
+            cell(label).on_enter(move |log: &mut Log| log.push(format!("enter {name}"))),
+        )
+    });
+    f.build(column([scroll(keyed_column(rows)).fill()]));
+    f.send(Event::CursorMoved { x: 50.0, y: 10.0 });
+    assert!(f.ui.settle_hover().is_none(), "nothing has scrolled yet");
+    f.send(Event::Scroll { lines: 1.0 });
+    assert_eq!(f.log, ["enter item 0"], "scrolling alone runs nothing");
+    f.ui.settle_hover()
+        .expect("the cursor is over another row now")
+        .run(&mut f.log);
+    assert_eq!(f.log, ["enter item 0", "enter item 3"]);
+    assert!(f.ui.settle_hover().is_none());
+}

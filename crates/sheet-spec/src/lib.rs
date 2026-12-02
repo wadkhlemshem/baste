@@ -13,6 +13,7 @@
 //! ```
 
 mod model;
+pub mod workloads;
 
 use std::time::Duration;
 
