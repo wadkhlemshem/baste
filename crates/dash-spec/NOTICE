@@ -1,0 +1,8 @@
+src/spec.rs is copied unchanged from the gui-bench project by Zortax
+(https://github.com/zortax/gui-bench, file apps/shared/dashboard.rs, at the
+commit named below). The crates of that project declare the Apache License,
+Version 2.0; a copy is in LICENSE-APACHE.
+
+Source commit: 09e4a1f (2026-11-29)
+
+Everything else in this crate is part of Baste.

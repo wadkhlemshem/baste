@@ -95,7 +95,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
-- **Dashboard port: plan proposed, awaiting approval.** It comes before the controller.
+- **M4a, dashboard port: approved, in progress.** The controller becomes M4b. See "M4a".
 
 ## 7. Working rules for Claude Code
 
@@ -114,6 +114,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 |---|---|
 | `crates/recalc` | Spreadsheet recalculation in plain Rust; edits return the set of changed cells. Sheet generator with known fan-out. |
 | `crates/sheet-spec` | What every version of the test app shares: the app `Model` (state and behaviour), screen geometry, config, live feed, and the benchmark workloads. |
+| `crates/dash-spec` | What every version of the dashboard test app shares: the upstream spec file and the app `Model`. |
 | `crates/harness` | Scripts on a virtual clock, per-stage timing through `tracing` spans, CSV rows, percentiles, counting allocator. |
 | `crates/render` | wgpu renderer: instanced quads and atlas text in one draw call. |
 | `crates/layout` | Incremental layout over Taffy: does nothing when clean, and lays out from the nearest fixed-size node above a change. |
@@ -219,6 +220,16 @@ M4 (adaptive controller), phase 0 in progress:
 - So on this app a controller could gain at most about 6% over always using `split2`. Whether to build it depends on a workload that separates the configurations; the user asked for the Zortax dashboard (`github.com/zortax/gui-bench`, Apache-2.0) to be ported for that.
 - The exit check for M4 is agreed in shape, not yet in numbers: compare `adaptive` with the best fixed configuration (not the best of two modes), on frame time, teardown and memory, with the mixed workload's total as the main test.
 - **Decided:** the dashboard port is the next milestone, before any controller work. After it, a time-boxed spike allocates elements from a per-frame arena (`bumpalo` approved), measured on both apps; adopt it only if `coarse`'s build floor falls by at least a third.
+
+M4a (dashboard port), in progress:
+
+- The app is the `app` scenario of `github.com/zortax/gui-bench`: an analytics dashboard at 30 / 300 / 1,000 / 3,000 rows. Its spec file is copied unchanged into `crates/dash-spec/src/spec.rs` (Apache-2.0, see that crate's `NOTICE`); do not edit or reformat it.
+- `dash_spec::Model` holds the app's state and behaviour, as `sheet_spec::Model` does for the spreadsheet. Hover highlights are not model state: the engine gets its own hover styling, as a framework's built-in widgets have.
+- Order of work: spec and model (done); engine features (layout gaps, per-side padding, alignment and shared width; wrapping, weighted and right-aligned text; shadows and circles; an overlay layer; hover styling and a leave handler; a clock tick); the app in `apps/dashboard` with candidates at page, card, row, cell, nav item and message card; the author's nine layout checks as tests; workloads; runs.
+- Each direction of a toggle is its own workload (the author pools them and flags that as a flaw).
+- Left out, agreed: the `list` scenario (virtual list), touchpad glide and fling, and any comparison with the author's published numbers.
+- Exit check: the nine layout checks pass at every size in every configuration; all configurations draw identical pixels on every workload; results of record for every fixed configuration at the four sizes, with a table of the best configuration per workload. No speed bar.
+- After this milestone: an Iced version of the dashboard in our harness, as the external reference (the user asked for it; order left to Claude).
 
 Findings recorded, not acted on:
 
