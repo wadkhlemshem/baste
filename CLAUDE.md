@@ -114,7 +114,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 | `crates/harness` | Scripts on a virtual clock, per-stage timing through `tracing` spans, CSV rows, percentiles, counting allocator. |
 | `crates/render` | wgpu renderer: instanced quads and atlas text in one draw call. |
 | `crates/layout` | Incremental layout over Taffy: does nothing when clean, and lays out from the nearest fixed-size node above a change. |
-| `crates/core` | The engine (package `baste-core`): signals, selectors and scopes; elements, retained tree, diff, event routing; the `coarse` and `fine` modes. The controller goes here. |
+| `crates/core` | The engine (package `baste-core`): signals, selectors and scopes; elements, retained tree, diff, event routing; the `coarse` and `fine` modes and fixed configurations in between. The controller goes here. |
 | `crates/platform` | winit window and input. |
 | `apps/spreadsheet` | The test app on the engine: a `Store` of signals mirrored from the `Model`, a view with candidate boundaries, a headless driver and a windowed binary. |
 | `apps/spreadsheet-iced` | The test app on Iced 0.14: the external reference. |
@@ -208,8 +208,14 @@ M4 (adaptive controller), phase 0 in progress:
 
 - The crossover is at about 21,000 changed cells of 36,000 (three-run pass, every row built): `coarse` costs about 9 ms per frame plus about 1 microsecond per changed cell, `fine` about 0.2 ms plus about 1.4 microseconds per changed cell.
 - `fine` is at worst 18% slower than `coarse` (every cell changed); `coarse` is at worst about 50x slower than `fine`. So "always `fine`" is within 18% of the best mode everywhere measured, and the controller's possible gain on this app is small unless an intermediate granularity or another workload changes that.
-- Phase 0, approved: profile `coarse` (done); add a test-only mode that splits candidates down to a nesting depth; define the mixed workload; run all fixed configurations as results of record; then report before designing the controller.
-- The exit margin for M4 is open: the user asked for better separation between the modes than a 10% bar gives.
+- Phase 0, done: `coarse` profiled; fixed intermediate configurations added (`split1`: only the grid's candidate split; `split2`: the grid and each row split, cells merged into rows); a mixed workload added, scored by total CPU time per run; all four configurations run as results of record at `f335a89`.
+- **Phase 0 result: one fixed configuration is enough on the spreadsheet.** `split2` is the best configuration or within 6% of it on every workload and every fan-out. On the fan-out sweep with every row built it is within 1% of the best up to 30,000 changed cells and 6% behind `coarse` when all 36,000 change. `fine` is up to 19% behind there, and 7% to 12% behind `split2` from 1,000 to 30,000 changed cells.
+- Mixed workload, total CPU per run: with every row built `split2` 1,025 ms, `fine` 1,053 ms, `split1` 4,422 ms, `coarse` 4,461 ms; virtualized `fine` 124 ms, `split2` 128 ms, `coarse` 156 ms, `split1` 160 ms.
+- `split1` behaves as `coarse` everywhere (within 2%): splitting the grid alone changes nothing, because every change still re-runs it.
+- Tearing down the full grid: `coarse` 13.0 ms, `split1` 16.7 ms, `split2` 22.1 ms, `fine` 25.4 ms. Retained memory per cell differs by under 4% between configurations.
+- So on this app a controller could gain at most about 6% over always using `split2`. Whether to build it depends on a workload that separates the configurations; the user asked for the Zortax dashboard (`github.com/zortax/gui-bench`, Apache-2.0) to be ported for that.
+- The exit check for M4 is agreed in shape, not yet in numbers: compare `adaptive` with the best fixed configuration (not the best of two modes), on frame time, teardown and memory, with the mixed workload's total as the main test.
+- Open with the user: whether the dashboard port is its own milestone, and whether to try allocating elements from a per-frame arena (and whether `bumpalo` may be used).
 
 Findings recorded, not acted on:
 
