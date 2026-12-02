@@ -1,0 +1,285 @@
+//! Runs the benchmark workloads and stores the results.
+//!
+//! Each invocation writes a directory under `bench/results/` named
+//! `<commit>_<machine>_<mode>_<UTC time>` with:
+//!
+//! - `frames.csv`: one row per frame per run, with per-stage timings
+//! - `summary.csv`: one row per workload over the counted frames of all runs
+//! - `meta.json`: commit, machine, mode, parameters, and creation, teardown
+//!   and memory figures per grid variant
+
+mod workloads;
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use clap::{Parser, ValueEnum};
+use harness::{Driver, Recorder, STAGES, Sample, Script, StageLayer, Summary, alloc, percentile};
+use serde::Serialize;
+use spreadsheet_iced::IcedDriver;
+use tracing_subscriber::layer::SubscriberExt;
+
+#[global_allocator]
+static ALLOCATOR: alloc::Counting = alloc::Counting;
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Grid {
+    /// Only the rows on screen are built.
+    Virtualized,
+    /// Every row is built.
+    Full,
+    Both,
+}
+
+#[derive(Parser)]
+#[command(about = "Runs the spreadsheet benchmark workloads and stores the results")]
+struct Args {
+    /// Runs per workload, each on a freshly created app.
+    #[arg(long, default_value_t = 5)]
+    runs: usize,
+    /// Rows per sheet.
+    #[arg(long, default_value_t = 3000)]
+    rows: usize,
+    #[arg(long, value_enum, default_value = "both")]
+    grid: Grid,
+    /// Only run workloads whose name contains this.
+    #[arg(long)]
+    filter: Option<String>,
+    /// Where result directories are created.
+    #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/results"))]
+    out: PathBuf,
+}
+
+/// The app implementation under test. Only Iced exists so far.
+const MODE: &str = "iced";
+
+#[derive(Serialize)]
+struct Machine {
+    cpu: String,
+    os: &'static str,
+    arch: &'static str,
+    gpu: String,
+}
+
+/// Creation, teardown and memory for one grid variant.
+#[derive(Serialize)]
+struct Lifecycle {
+    grid: &'static str,
+    /// Cells the app builds.
+    cells: usize,
+    /// Building, laying out and drawing the whole interface from nothing.
+    first_frame_ms: f64,
+    /// Dropping what the framework retains for the interface between frames.
+    teardown_ms: f64,
+    /// Heap bytes still held after the first frame, per cell. Includes
+    /// renderer caches filled by that frame, such as the glyph atlas.
+    retained_bytes_per_cell: f64,
+    /// Peak heap bytes during the first frame, per cell.
+    peak_bytes_per_cell: f64,
+}
+
+#[derive(Serialize)]
+struct Meta {
+    commit: String,
+    /// The working tree had uncommitted changes outside `bench/results`.
+    dirty: bool,
+    mode: &'static str,
+    machine: Machine,
+    utc: String,
+    rows: usize,
+    runs: usize,
+    filter: Option<String>,
+    lifecycle: Vec<Lifecycle>,
+}
+
+fn command(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn cpu_name() -> String {
+    command("sysctl", &["-n", "machdep.cpu.brand_string"])
+        .or_else(|| {
+            let info = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+            let line = info.lines().find(|l| l.starts_with("model name"))?;
+            Some(line.split_once(':')?.1.trim().to_owned())
+        })
+        .unwrap_or_else(|| "unknown-cpu".into())
+}
+
+fn slug(text: &str) -> String {
+    let lowered: String = text.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
+    lowered.split_whitespace().collect::<Vec<_>>().join("-")
+}
+
+/// `YYYYMMDD-HHMMSS` in UTC.
+fn utc_stamp(since_epoch: Duration) -> String {
+    let secs = since_epoch.as_secs();
+    // Civil date from a day count (Howard Hinnant's algorithm).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + (month <= 2) as i64;
+    let rem = secs % 86_400;
+    format!("{year:04}{month:02}{day:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e3
+}
+
+fn lifecycle(rows: usize, virtualized: bool) -> Lifecycle {
+    let config = workloads::all(rows, virtualized).remove(0).config;
+    let mut driver = IcedDriver::new(config);
+    let mut one_frame = Script::new();
+    one_frame.frame([]);
+
+    let before = alloc::live_bytes();
+    alloc::reset_peak();
+    let start = Instant::now();
+    driver.run(&one_frame, &mut Recorder::new());
+    let first_frame = start.elapsed();
+    let peak = alloc::peak_bytes().saturating_sub(before);
+    let retained = alloc::live_bytes().saturating_sub(before);
+
+    let start = Instant::now();
+    driver.drop_ui();
+    let teardown = start.elapsed();
+
+    let cells = driver.app().built_cells();
+    Lifecycle {
+        grid: if virtualized { "virt" } else { "full" },
+        cells,
+        first_frame_ms: ms(first_frame),
+        teardown_ms: ms(teardown),
+        retained_bytes_per_cell: retained as f64 / cells as f64,
+        peak_bytes_per_cell: peak as f64 / cells as f64,
+    }
+}
+
+fn main() -> std::io::Result<()> {
+    let args = Args::parse();
+
+    let subscriber = tracing_subscriber::registry().with(StageLayer);
+    #[cfg(feature = "tracy")]
+    let subscriber = subscriber.with(tracing_tracy::TracyLayer::default());
+    tracing::subscriber::set_global_default(subscriber).expect("no other subscriber is installed");
+
+    let grids: &[bool] = match args.grid {
+        Grid::Virtualized => &[true],
+        Grid::Full => &[false],
+        Grid::Both => &[true, false],
+    };
+    let workloads: Vec<workloads::Workload> = grids
+        .iter()
+        .flat_map(|&virtualized| workloads::all(args.rows, virtualized))
+        .filter(|w| args.filter.as_ref().is_none_or(|f| w.name.contains(f.as_str())))
+        .collect();
+
+    let mut gpu = String::new();
+    let mut frames_csv = format!("{}\n", harness::CSV_HEADER);
+    let mut summary_csv = String::from(
+        "workload,frames,p50_ms,p95_ms,p99_ms,max_ms,missed_60hz,missed_144hz,run_p50_spread_pct",
+    );
+    for stage in STAGES {
+        let _ = write!(summary_csv, ",{}_p50_ms", stage.name());
+    }
+    summary_csv.push('\n');
+
+    println!(
+        "{:<26} {:>6} {:>9} {:>9} {:>9} {:>7} {:>7} {:>8}",
+        "workload", "frames", "p50 ms", "p95 ms", "p99 ms", ">16.7", ">6.9", "spread%"
+    );
+    for workload in &workloads {
+        let mut all: Vec<Sample> = Vec::new();
+        let mut run_p50s: Vec<Duration> = Vec::new();
+        for run in 0..args.runs {
+            let mut driver = IcedDriver::new(workload.config);
+            let mut recorder = Recorder::new();
+            driver.run(&workload.script, &mut recorder);
+            gpu = driver.gpu().to_owned();
+            frames_csv.push_str(&harness::csv_rows(&workload.name, run, &recorder.samples));
+            run_p50s.push(Summary::of(&recorder.samples).expect("every workload has counted frames").p50);
+            all.extend(recorder.samples);
+        }
+        let s = Summary::of(&all).expect("every workload has counted frames");
+        // How far apart the runs' medians are, relative to their median.
+        run_p50s.sort_unstable();
+        let spread = (ms(run_p50s[run_p50s.len() - 1]) - ms(run_p50s[0])) / ms(percentile(&run_p50s, 50.0)) * 100.0;
+        println!(
+            "{:<26} {:>6} {:>9.3} {:>9.3} {:>9.3} {:>7} {:>7} {:>8.1}",
+            workload.name, s.frames, ms(s.p50), ms(s.p95), ms(s.p99), s.missed_60hz, s.missed_144hz, spread
+        );
+        let _ = write!(
+            summary_csv,
+            "{},{},{:.4},{:.4},{:.4},{:.4},{},{},{:.2}",
+            workload.name, s.frames, ms(s.p50), ms(s.p95), ms(s.p99), ms(s.max), s.missed_60hz, s.missed_144hz, spread
+        );
+        for stage in s.stage_p50 {
+            let _ = write!(summary_csv, ",{:.4}", ms(stage));
+        }
+        summary_csv.push('\n');
+    }
+
+    let lifecycle: Vec<Lifecycle> = grids.iter().map(|&virtualized| lifecycle(args.rows, virtualized)).collect();
+    println!();
+    for l in &lifecycle {
+        println!(
+            "{}: {} cells, first frame {:.1} ms, teardown {:.2} ms, {:.0} bytes/cell retained, {:.0} peak",
+            l.grid, l.cells, l.first_frame_ms, l.teardown_ms, l.retained_bytes_per_cell, l.peak_bytes_per_cell
+        );
+    }
+
+    let commit = command("git", &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "nocommit".into());
+    let dirty = command("git", &["status", "--porcelain", "--", ".", ":!bench/results"]).is_none_or(|s| !s.is_empty());
+    let cpu = cpu_name();
+    let utc = utc_stamp(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default());
+    let dir = args.out.join(format!(
+        "{commit}{}_{}-{}_{MODE}_{utc}",
+        if dirty { "-dirty" } else { "" },
+        slug(&cpu),
+        std::env::consts::OS
+    ));
+    let meta = Meta {
+        commit,
+        dirty,
+        mode: MODE,
+        machine: Machine { cpu, os: std::env::consts::OS, arch: std::env::consts::ARCH, gpu },
+        utc,
+        rows: args.rows,
+        runs: args.runs,
+        filter: args.filter,
+        lifecycle,
+    };
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("frames.csv"), frames_csv)?;
+    std::fs::write(dir.join("summary.csv"), summary_csv)?;
+    std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(&meta).expect("plain data serializes") + "\n")?;
+    println!("\nresults: {}", dir.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_stamps_are_calendar_dates() {
+        assert_eq!(utc_stamp(Duration::ZERO), "19700101-000000");
+        assert_eq!(utc_stamp(Duration::from_secs(951_782_400)), "20000229-000000");
+        assert_eq!(utc_stamp(Duration::from_secs(1_796_230_923)), "20261202-170203");
+    }
+
+    #[test]
+    fn slugs_are_safe_in_file_names() {
+        assert_eq!(slug("Apple M1 Max"), "apple-m1-max");
+        assert_eq!(slug("13th Gen Intel(R) Core(TM) i9-13900K"), "13th-gen-intel-r-core-tm-i9-13900k");
+    }
+}

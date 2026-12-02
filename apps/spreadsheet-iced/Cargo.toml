@@ -1,0 +1,20 @@
+[package]
+name = "spreadsheet-iced"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+recalc.workspace = true
+sheet-spec.workspace = true
+harness.workspace = true
+# No tiny-skia fallback: with only wgpu enabled, `iced::Renderer` is exactly
+# `iced_wgpu::Renderer`, which the headless driver constructs itself.
+iced = { version = "0.14", default-features = false, features = ["wgpu", "crisp", "web-colors", "thread-pool", "x11", "wayland", "advanced"] }
+iced_runtime = "0.14"
+iced_wgpu = "0.14"
+pollster = "1"
+
+[dev-dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
