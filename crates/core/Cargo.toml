@@ -1,0 +1,13 @@
+[package]
+# Named `baste-core` because a package called `core` would shadow Rust's own.
+name = "baste-core"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "baste_core"
+
+[dependencies]
+layout.workspace = true
+render.workspace = true

@@ -1,0 +1,261 @@
+use baste_core::{BuildStats, Color, El, Event, Ui, column, keyed_column, row, scroll, text};
+use render::{Scene, TextSystem};
+
+/// App state for these tests: a log of what handlers ran.
+type Log = Vec<String>;
+
+fn cell<'a>(label: &'a str) -> El<'a, Log> {
+    let name = label.to_owned();
+    row([text(label).size(12.0)])
+        .width(100.0)
+        .height(20.0)
+        .on_press(move |log: &mut Log| log.push(format!("press {name}")))
+}
+
+fn list<'a>(items: &'a [(u64, String)]) -> El<'a, Log> {
+    keyed_column(items.iter().map(|(key, label)| (*key, cell(label))))
+}
+
+fn items(keys: &[u64]) -> Vec<(u64, String)> {
+    keys.iter().map(|k| (*k, format!("item {k}"))).collect()
+}
+
+struct Fixture {
+    ui: Ui<Log>,
+    text: TextSystem,
+    log: Log,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Fixture {
+            ui: Ui::new(400.0, 200.0),
+            text: TextSystem::new(),
+            log: Log::new(),
+        }
+    }
+
+    fn build(&mut self, el: El<'_, Log>) -> BuildStats {
+        let stats = self.ui.build(el, &mut self.text);
+        self.ui.layout();
+        stats
+    }
+
+    fn send(&mut self, event: Event) {
+        if let Some(action) = self.ui.route(event) {
+            action.run(&mut self.log);
+        }
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        self.send(Event::CursorMoved { x, y });
+        self.send(Event::MouseDown);
+        self.send(Event::MouseUp);
+    }
+
+    fn commands(&self) -> usize {
+        let mut scene = Scene::new(400.0, 200.0);
+        self.ui.paint(&mut scene);
+        scene.len()
+    }
+}
+
+#[test]
+fn rebuilding_the_same_elements_keeps_every_node() {
+    let mut f = Fixture::new();
+    let data = items(&[1, 2, 3]);
+    // The list, and per item a cell and its text.
+    assert_eq!(
+        f.build(list(&data)),
+        BuildStats {
+            created: 7,
+            removed: 0,
+            kept: 0
+        }
+    );
+    assert_eq!(f.ui.len(), 7);
+    assert_eq!(
+        f.build(list(&data)),
+        BuildStats {
+            created: 0,
+            removed: 0,
+            kept: 7
+        }
+    );
+}
+
+#[test]
+fn unkeyed_children_are_matched_by_position() {
+    let mut f = Fixture::new();
+    let labels = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+    let build = |f: &mut Fixture, labels: &[String]| f.build(column(labels.iter().map(|l| cell(l))));
+    build(&mut f, &labels(2));
+    assert_eq!(
+        build(&mut f, &labels(4)),
+        BuildStats {
+            created: 4,
+            removed: 0,
+            kept: 5
+        }
+    );
+    assert_eq!(
+        build(&mut f, &labels(1)),
+        BuildStats {
+            created: 0,
+            removed: 6,
+            kept: 3
+        }
+    );
+    f.click(50.0, 10.0);
+    f.click(50.0, 30.0);
+    assert_eq!(f.log, ["press 0"]);
+}
+
+#[test]
+fn keyed_children_keep_their_nodes_when_they_move() {
+    let mut f = Fixture::new();
+    f.build(list(&items(&[1, 2, 3])));
+    assert_eq!(
+        f.build(list(&items(&[3, 1, 2]))),
+        BuildStats {
+            created: 0,
+            removed: 0,
+            kept: 7
+        }
+    );
+    f.click(50.0, 10.0);
+    f.click(50.0, 50.0);
+    assert_eq!(f.log, ["press item 3", "press item 2"]);
+}
+
+#[test]
+fn keyed_children_are_created_and_removed_one_at_a_time() {
+    let mut f = Fixture::new();
+    f.build(list(&items(&[1, 2, 3])));
+    assert_eq!(
+        f.build(list(&items(&[9, 1, 2, 3]))),
+        BuildStats {
+            created: 2,
+            removed: 0,
+            kept: 7
+        }
+    );
+    assert_eq!(
+        f.build(list(&items(&[9, 2, 3]))),
+        BuildStats {
+            created: 0,
+            removed: 2,
+            kept: 7
+        }
+    );
+    assert_eq!(f.ui.len(), 7);
+    f.click(50.0, 30.0);
+    assert_eq!(f.log, ["press item 2"]);
+}
+
+#[test]
+fn an_element_of_another_kind_replaces_the_node() {
+    let mut f = Fixture::new();
+    f.build(column([text("a"), text("b")]));
+    let stats = f.build(column([text("a"), row([text("b")])]));
+    assert_eq!(
+        stats,
+        BuildStats {
+            created: 2,
+            removed: 1,
+            kept: 2
+        }
+    );
+}
+
+#[test]
+fn changed_text_is_reshaped_and_laid_out_again() {
+    let mut f = Fixture::new();
+    // A row sizes to its text, so a press beyond the text misses it.
+    let view =
+        |label: &'static str| column([row([text(label).size(12.0)]).on_press(|log: &mut Log| log.push("hit".into()))]);
+    f.build(view("1"));
+    f.click(60.0, 5.0);
+    assert!(f.log.is_empty(), "a one-character label should not reach x = 60");
+    f.build(view("1234567890123"));
+    f.click(60.0, 5.0);
+    assert_eq!(f.log, ["hit"]);
+}
+
+#[test]
+fn a_press_runs_the_deepest_handler_under_the_cursor() {
+    let mut f = Fixture::new();
+    let inner = row([text("x")])
+        .width(50.0)
+        .height(50.0)
+        .on_press(|log: &mut Log| log.push("inner".into()));
+    let outer = row([inner])
+        .width(200.0)
+        .height(100.0)
+        .on_press(|log: &mut Log| log.push("outer".into()));
+    f.build(column([outer]));
+    f.click(10.0, 10.0);
+    f.click(150.0, 10.0);
+    f.click(300.0, 10.0);
+    assert_eq!(f.log, ["inner", "outer"]);
+}
+
+#[test]
+fn enter_runs_once_each_time_the_cursor_reaches_a_new_element() {
+    let mut f = Fixture::new();
+    let area = |name: &'static str| {
+        row::<Log>([])
+            .width(100.0)
+            .height(20.0)
+            .on_enter(move |log: &mut Log| log.push(name.into()))
+    };
+    f.build(column([area("a"), area("b")]));
+    for (x, y) in [(10.0, 5.0), (20.0, 6.0), (10.0, 25.0), (300.0, 150.0), (10.0, 25.0)] {
+        f.send(Event::CursorMoved { x, y });
+    }
+    assert_eq!(f.log, ["a", "b", "b"]);
+}
+
+#[test]
+fn a_scroll_handler_gets_the_wheel_lines() {
+    let mut f = Fixture::new();
+    f.build(column([row::<Log>([])
+        .width(100.0)
+        .height(100.0)
+        .on_scroll(|log: &mut Log, lines| log.push(format!("scroll {lines}")))]));
+    f.send(Event::CursorMoved { x: 10.0, y: 10.0 });
+    f.send(Event::Scroll { lines: -2.0 });
+    assert_eq!(f.log, ["scroll -2"]);
+}
+
+#[test]
+fn a_scroll_element_scrolls_clips_and_culls_its_content() {
+    let mut f = Fixture::new();
+    let data = items(&(0..100).collect::<Vec<_>>());
+    let view = |data| {
+        column([
+            row::<Log>([]).width(400.0).height(40.0).background(Color::WHITE),
+            scroll(list(data)).fill(),
+        ])
+    };
+    f.build(view(&data));
+    // The header's quad, and one text per row that reaches into the 160 px viewport.
+    assert_eq!(f.commands(), 1 + 8);
+
+    f.click(50.0, 45.0);
+    f.send(Event::Scroll { lines: 1.0 });
+    f.click(50.0, 45.0);
+    // A press on the header is not a press on the row scrolled underneath it.
+    f.click(50.0, 35.0);
+    assert_eq!(f.log, ["press item 0", "press item 3"]);
+
+    // Scrolling stops at the end of the content, and survives a rebuild.
+    f.send(Event::CursorMoved { x: 50.0, y: 195.0 });
+    f.send(Event::Scroll { lines: 1000.0 });
+    f.build(view(&data));
+    f.send(Event::MouseDown);
+    assert_eq!(f.log.last().unwrap(), "press item 99");
+    f.send(Event::Scroll { lines: -1000.0 });
+    f.send(Event::MouseDown);
+    assert_eq!(f.log.last().unwrap(), "press item 7");
+}
