@@ -1,0 +1,180 @@
+# Baste: adaptive UI framework
+
+This file is the project brief and the working rules. Background on why the
+project exists, including the cost model the architecture rests on, is in
+`docs/background.md` (referred to below as the Appendix).
+
+## 1. Goal
+
+Build an experimental Rust UI framework that tests one hypothesis:
+
+**Change-tracking granularity can be chosen at runtime from measured cost.** Small scopes are re-run whole and diffed (as Iced does). Tracked reads exist only at scope boundaries. The runtime splits or merges scopes based on what it measures. On a mixed workload, this should match or beat both pure re-run-and-diff (Elm/Iced style) and pure fine-grained signals (run-once style).
+
+This is a research project first. A usable framework is a possible outcome, not the goal. The deliverable is the measurements that confirm or refute the hypothesis.
+
+## 2. Guiding principle: measure, don't guess
+
+- **The cost model (Appendix §7) fixes the architecture. Measurement sets the parameters.** Run-once vs re-run, and whether writes go through `Signal<T>`, are decided up front because they determine what can be measured later. Boundary placement, thresholds and split/merge rules come from measurement.
+- No optimisation goes in without a benchmark showing it's needed. No performance claim goes in a commit message or doc without harness numbers behind it.
+- Every comparison holds everything constant except the variable under test.
+
+## 3. Architecture decisions (fixed up front)
+
+1. **State.** Tracked values live behind `Signal<T>`: `Copy` generational handles into an arena. A write compares with `PartialEq` and does nothing on an equal value, so no-op writes cost nothing.
+2. **Scopes are the unit of re-run.** A scope owns a view function. While it runs, every signal read registers on the current scope (an observer stack). When any of those signals changes, the scope re-runs its view function and diffs the resulting small typed element tree against the previous one. Keyed children are mandatory for lists.
+3. **Boundaries are declared by the user and activated by the runtime.** The user marks *candidate* boundaries cheaply (e.g. `scope(|cx| ...)` or components). The runtime decides which are active:
+   - **Merged** (inactive): the child is re-run as part of its parent's view, Elm-style.
+   - **Split** (active): the child has its own subscriptions and re-runs independently.
+
+   A runtime can't split arbitrary user code, so declared candidates are what make adaptivity possible.
+4. **Granularity controller.** Per-scope statistics: re-run cost (build + diff), update rate, subtree size, lifetime, and creation/teardown cost. A scope is split when its re-run cost × update rate is high relative to its own changed content. It is merged when churn (create/destroy rate) is high or the subtree is small. Rules:
+   - Decisions use several samples, never a single frame.
+   - Split and merge thresholds are separated (hysteresis), so a scope can't oscillate.
+   - Every decision is logged as a `tracing` event with the inputs and the reason. Adaptivity must be debuggable.
+5. **Incremental layout and paint, independent of build.** A retained layout tree with dirty flags and relayout boundaries; only nodes whose inputs changed are marked dirty (Taffy with per-node caching, or a custom flex subset if Taffy's invalidation turns out too coarse; measure first). Retained paint/display lists per repaint boundary. The benchmark posts show precise tracking is wasted if layout walks the whole tree.
+6. **Renderer stays deliberately simple.** wgpu, instanced quads (rounded rects, borders), a glyph atlas for text (cosmic-text or parley + swash: pick one, then measure). The renderer is not the experiment.
+7. **Platform.** winit, Linux first.
+8. **Three engine modes behind one switch:**
+   - `coarse`: one root scope, every candidate merged. Pure re-run and diff. **This is the internal control baseline.**
+   - `fine`: every candidate split. Approximates pure signals.
+   - `adaptive`: the controller decides.
+
+   The same app code runs in all three modes, so differences come only from the update strategy.
+
+## 4. Measurement plan
+
+- **Per-stage timing** with `tracing` spans: input → state update, build (re-run + diff), layout, paint, GPU submit, GPU complete (wgpu timestamp queries). Export to Tracy for interactive work, and to CSV for benchmark runs.
+- **End-to-end latency:** from input event timestamp to the presented frame that reflects it.
+- **Headless runner:** the same renderer, a fixed virtual clock and scripted input, so runs are deterministic and reproducible in CI.
+- **Metrics per workload:** p50/p95/p99 latency, missed frames at 60 Hz (16.7 ms) and 144 Hz (6.9 ms), memory per element, creation and teardown time.
+- **Deadlines:** continuous interactions must fit one frame; discrete transitions should stay under ~100 ms.
+- **Baselines:**
+  - Internal control: the `coarse` mode (same layout, text and renderer).
+  - Internal comparison: the `fine` mode.
+  - External reference: the same spreadsheet app on Iced, and ideally egui, run through the same harness. This tells us whether the engine is competitive at all; it is not used to attribute speedups to the architecture.
+- Results are stored in `bench/results/` with commit hash, machine description and mode, so every run can be compared with earlier ones.
+
+## 5. Test app: spreadsheet
+
+The spreadsheet lets the number of changed cells per edit be set precisely, sweeping from one element to nearly the whole screen.
+
+- **Shared recalc engine in plain Rust,** with no framework reactivity. It takes edits and emits the set of changed cells. Every version of the app (all three modes, Iced, egui) uses the same engine, so only the UI layer varies.
+- **Generated sheets with known fan-out,** so changed-cells-per-edit is a parameter, not an accident of the test data.
+- **Grid both virtualized (realistic) and unvirtualized at 3,000 rows** (stress case, comparable with the Zortax benchmark numbers in the Appendix).
+
+| Workload | What it tests | Expected winner |
+|---|---|---|
+| Hover across the grid | Tiny change, every frame | Fine-grained |
+| Edit a cell with 0 / 10 / 1,000 / all dependents | Sweep from small to whole-screen change | Crossover point: the key result |
+| Type into a cell | Continuous input, one cell | Fine-grained |
+| Live feed updating 100 cells/s | Many small writes per frame | Fine-grained, if writes are batched |
+| Sort a column | Nearly everything changes | Neither; tests keyed lists |
+| Insert / delete rows | Structural churn | Cheap creation |
+| Switch sheets / open a file | Full teardown and rebuild | Coarse |
+| Scroll | Virtualization | Either |
+| Resize the window | Layout over the whole tree | Neither; tests incremental layout |
+
+**Key output:** for each mode, a curve of frame time against changed cells per edit, and where the curves cross. That crossover sets the controller's thresholds.
+
+Optional later: check whether the Zortax benchmark dashboard and his headless Wayland compositor harness are public. If they are, port that dashboard too for direct comparison with nine published frameworks.
+
+## 6. Milestones
+
+- **M0 — Harness and baseline.** Benchmark harness, headless runner, CSV/Tracy output, recalc engine, sheet generator, and the spreadsheet built on Iced. Exit: reproducible Iced numbers for every workload.
+- **M1 — Minimal engine, coarse mode only.** winit + wgpu window, quads, text, layout, input, keyed diff. Spreadsheet runs in `coarse` mode. Exit: correctness parity with the Iced version, and numbers in the same ballpark.
+- **M2 — Signals and scopes.** Arena signals, equality-on-write, observer stack, candidate boundaries, `fine` mode. Exit: hover and single-cell edits flat with sheet size in `fine` mode.
+- **M3 — Incremental layout and paint.** Dirty flags, relayout and repaint boundaries. Exit: layout time follows changed nodes, not tree size, on single-cell edits.
+- **M4 — Adaptive controller.** Statistics, split/merge with hysteresis, decision log. Run the fan-out sweep for all three modes. Exit criteria (set before starting M4): adaptive within an agreed margin of the best mode on every workload.
+- **M5 — Creation cost.** Arena pooling, subscribing lazily on first read, cheap teardown. Exit: sheet switch and row insertion within the ~100 ms budget at 3,000 rows.
+### Status
+
+- **M0: done.** Iced baseline of record at commit `2b7f66a`.
+- **M1: done.** Engine results of record in `coarse` mode at `ccd980b`.
+  Accepted on: state parity with the Iced app on every workload, and CPU-only
+  median within 2× of Iced's (measured range 0.07× to 1.54×).
+- **M2: approved, in progress.** Plan and exit check are under "Decisions so far".
+
+## 7. Working rules for Claude Code
+
+- Work one milestone at a time. Propose a plan, wait for approval, then implement.
+- Ask before adding dependencies beyond: winit, wgpu, taffy, cosmic-text or parley/swash, tracing (+ tracing-tracy), iced, egui, criterion if useful. Also approved so far: tracing-subscriber, pollster, clap, serde, serde_json, bytemuck.
+- After any change that could affect performance, run the relevant benchmarks and report the before/after numbers from `bench/results/`.
+- No optimisation without a measurement showing it is needed. Known slow spots are recorded as findings, not fixed on sight.
+- Architecture changes (anything in §3) need explicit approval; parameter changes need numbers.
+- Prefer simple, readable code over cleverness until a measurement says otherwise.
+- Commit when a piece of work is done and tested. Push only when asked.
+
+## 8. Workspace
+
+| Path | What it is |
+|---|---|
+| `crates/recalc` | Spreadsheet recalculation in plain Rust; edits return the set of changed cells. Sheet generator with known fan-out. |
+| `crates/sheet-spec` | What every version of the test app shares: the app `Model` (state and behaviour), screen geometry, config, live feed, and the benchmark workloads. |
+| `crates/harness` | Scripts on a virtual clock, per-stage timing through `tracing` spans, CSV rows, percentiles, counting allocator. |
+| `crates/render` | wgpu renderer: instanced quads and atlas text in one draw call. |
+| `crates/layout` | Wrapper over Taffy. |
+| `crates/core` | The engine (package `baste-core`): elements, retained tree, diff, event routing. Signals, scopes and the controller go here. |
+| `crates/platform` | winit window and input. |
+| `apps/spreadsheet` | The test app on the engine, with a headless driver and a windowed binary. |
+| `apps/spreadsheet-iced` | The test app on Iced 0.14: the external reference. |
+| `bench` | The runner. Results go to `bench/results/<commit>_<machine>_<mode>_<UTC time>/`. |
+
+Commands:
+
+```sh
+cargo test --workspace --release      # release: the parity tests take minutes in debug
+cargo clippy --workspace --all-targets
+cargo fmt --all
+cargo run --release -p bench -- --mode iced|coarse [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME]
+cargo run --release -p spreadsheet [-- --unvirtualized]        # the engine app in a window
+cargo run --release -p spreadsheet-iced [-- --unvirtualized]   # the Iced app in a window
+```
+
+Tests that render need a GPU adapter.
+
+## 9. Measurement practice
+
+Learned the hard way in M0; follow these when producing numbers of record.
+
+- Run on a quiet machine, from a clean commit, so the result directory carries a real hash. Never compile while a benchmark runs.
+- A result of record is two passes of five runs. Workload medians must agree between the passes within 5%.
+- Runs are interleaved (every workload once per round), so a slow stretch of the machine spreads over all workloads.
+- Compare engines on the CPU-only total (`cpu_*` columns: the frame total minus the wait for the GPU) as well as the full total. On Metal the GPU wait moves in steps of about 0.2 ms.
+- Drivers spin while waiting for the GPU. wgpu's blocking wait sleeps in 1 ms steps on Metal and hides the real time.
+- GPU timestamp queries returned zero on Metal in a spike; "GPU complete" is wall-clock time. Revisit on Linux.
+- The machine of record is an Apple M1 Max (Metal) until a Linux box is brought in. Numbers from the two are not comparable.
+- A result set measured with a method later found to be flawed is deleted, not kept beside the good ones.
+
+## 10. Decisions so far
+
+Platform and versions:
+
+- wgpu 27, winit 0.30 and cosmic-text 0.15 are pinned to what Iced 0.14 uses, so the GPU layer and text shaping are the same on both sides of a comparison.
+- The GitHub repository uses SHA-256 object hashes.
+- egui is deferred.
+
+Test app:
+
+- State and behaviour live in the shared plain `Model`; each UI layer only shows it and calls its methods. Parity tests compare `Model::observable()` between implementations.
+- Rows have stable ids; sorting permutes display order, and inserting or deleting rows never rewrites formulas.
+- Inserted rows carry values, so the screen never fills with empty cells.
+- Virtualized scrolling moves in whole rows, three per wheel line.
+- When a scroll container moves content under a still cursor, hover updates on the next frame. Content the app moves by rebuilding does not trigger this. Both mirror Iced.
+
+M2 (signals, scopes, `fine` mode):
+
+- **App state is mirrored, not native.** `Model` stays the one source of behaviour, and the engine app copies what changed into signals after each event. The alternative is keeping state natively in signals. **Flag it to the user whenever the mirror gets in the way**: a cost that shows up in measurements, a feature that is awkward because of the sync step, or anything else that would be a reason to go native.
+- Signals are reached through an explicit context argument (`signal.get(cx)`), not a thread-local runtime.
+- A `Selector<K>` primitive is included, so that hover re-runs two cells instead of all of them.
+- `scope(deps, |cx, deps| element)` marks a candidate boundary without adding a node. A child scope is kept without re-running when its parent re-runs, unless its `deps` changed.
+- In `coarse` mode candidates run inline and their reads land on the root scope; in `fine` mode every candidate is split.
+- Element text becomes a shared `Rc<str>`, because a scope's closure outlives the frame.
+- Exit check: (1) both modes end every workload in the same state as Iced; (2) in `fine` mode with every row built, the build-stage median for hover, typing and a zero-dependent edit is under 0.1 ms and within 25% across 300, 1,000 and 3,000 rows (10,000 too if memory allows); (3) `coarse` after the port is within 10% of the M1 numbers at `ccd980b`.
+
+Findings recorded, not acted on:
+
+- Resize with every row built: engine 1.54× Iced's CPU time (layout). M3 covers incremental layout.
+- Retained memory per cell with every row built: engine 4.4 kB, Iced 2.4 kB.
+- The engine's GPU wait is about 0.1 ms longer than Iced's on light frames; cause unknown.
+- With every row built, hover spends 5.2 ms in build and 3.8 ms in layout. Virtualized, build is 0.07 ms, so `fine` mode can only show a difference on the full grid until M3.
+- Hit-testing scans a container's children linearly.
