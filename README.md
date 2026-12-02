@@ -22,8 +22,8 @@ milestones and the decisions made so far.
 |---|---|
 | M0: benchmark harness, recalc engine, spreadsheet on Iced as the reference | done |
 | M1: minimal engine, `coarse` mode (re-run everything and diff) | done |
-| M2: signals, scopes and `fine` mode (every boundary tracks its own reads) | built, under review |
-| M3: incremental layout and paint | not started |
+| M2: signals, scopes and `fine` mode (every boundary tracks its own reads) | done |
+| M3: incremental layout and paint | built, under review |
 | M4: adaptive controller that splits and merges boundaries from measured cost | not started |
 | M5: cheap creation and teardown | not started |
 
@@ -42,20 +42,21 @@ Median CPU time per frame at 3,000 rows on an Apple M1 Max, in milliseconds
 
 | Workload | Iced 0.14 | Baste, `coarse` | Baste, `fine` |
 |---|---|---|---|
-| Hover, virtualized grid | 0.24 | 0.25 | 0.15 |
-| Edit with 1,000 dependents, virtualized | 2.29 | 1.15 | 1.15 |
+| Hover, virtualized grid | 0.24 | 0.24 | 0.14 |
+| Edit with 1,000 dependents, virtualized | 2.29 | 0.88 | 0.89 |
 | Scroll, virtualized | 2.25 | 0.60 | 0.41 |
-| Hover, every row built (36,000 cells) | 12.7 | 13.8 | 3.6 |
-| Edit with all dependents, every row built | 173 | 70 | 74 |
-| Sort, every row built | 181 | 29.9 | 5.7 |
-| Switch sheet, every row built | 180 | 65 | 68 |
-| Resize, every row built | 14.6 | 16.2 | 16.1 |
+| Hover, every row built (36,000 cells) | 12.7 | 9.8 | 0.14 |
+| Edit with 1,000 dependents, every row built | 16.4 | 11.0 | 1.3 |
+| Edit with all dependents, every row built | 173 | 42 | 48 |
+| Sort, every row built | 181 | 28.0 | 4.5 |
+| Switch sheet, every row built | 180 | 37 | 40 |
+| Resize, every row built | 14.6 | 15.6 | 15.2 |
 
 The two Baste modes run the same app code and share layout, text and
 rendering, so the difference between those columns is the update strategy:
-`fine` wins where little changes and loses slightly where everything does.
-Most of what `fine` still spends on a hover with every row built is layout,
-which is the next milestone.
+`fine` wins by a wide margin where little changes and loses by about a tenth
+where everything does. In `fine` mode a hover costs the same 0.14 ms whether
+the sheet has 300 rows or 10,000.
 
 Iced is the reference for "is the engine competitive at all". It is not used
 to attribute speedups to the architecture. Every run is stored under
@@ -66,7 +67,7 @@ to attribute speedups to the architecture. Every run is stored under
 | Path | What it is |
 |---|---|
 | `crates/core` | The engine: signals and scopes, elements, retained tree, keyed diff, event routing |
-| `crates/layout` | Layout, on Taffy |
+| `crates/layout` | Incremental layout, on Taffy |
 | `crates/render` | wgpu renderer: quads and atlas text |
 | `crates/platform` | winit window and input |
 | `crates/recalc` | Spreadsheet recalculation and generated sheets with known fan-out |

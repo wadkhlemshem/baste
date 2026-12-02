@@ -93,7 +93,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
   Accepted on: state parity with the Iced app on every workload, and CPU-only
   median within 2× of Iced's (measured range 0.07× to 1.54×).
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
-- **M3: plan proposed, awaiting approval.**
+- **M3: built, awaiting acceptance.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 
 ## 7. Working rules for Claude Code
 
@@ -113,7 +113,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 | `crates/sheet-spec` | What every version of the test app shares: the app `Model` (state and behaviour), screen geometry, config, live feed, and the benchmark workloads. |
 | `crates/harness` | Scripts on a virtual clock, per-stage timing through `tracing` spans, CSV rows, percentiles, counting allocator. |
 | `crates/render` | wgpu renderer: instanced quads and atlas text in one draw call. |
-| `crates/layout` | Wrapper over Taffy. |
+| `crates/layout` | Incremental layout over Taffy: does nothing when clean, and lays out from the nearest fixed-size node above a change. |
 | `crates/core` | The engine (package `baste-core`): signals, selectors and scopes; elements, retained tree, diff, event routing; the `coarse` and `fine` modes. The controller goes here. |
 | `crates/platform` | winit window and input. |
 | `apps/spreadsheet` | The test app on the engine: a `Store` of signals mirrored from the `Model`, a view with candidate boundaries, a headless driver and a windowed binary. |
@@ -182,11 +182,33 @@ M2 results (commit `00b988e`, CPU-only p50 at 3,000 rows):
 - With every row built, `fine` takes 0.26x to 0.53x of `coarse`'s CPU time on small changes (hover 3.6 ms against 13.8 ms) and 1.04x to 1.05x on whole-screen changes (all-dependents edit, sheet switch). Virtualized, `fine` is 0.58x to 0.78x on small changes and equal on large ones.
 - In `fine` mode what remains of a hover with every row built is layout: 3.2 ms of 3.6 ms.
 
+M3 (incremental layout and paint):
+
+- Taffy stays. Measured alone on the 75,000-node grid, a compute with nothing changed took 2.9 ms (all of it Taffy's rounding pass), one text changed took 4.3 ms laid out from the root, and 0.0004 ms laid out from its fixed-size cell.
+- The layout tree does nothing when no layout input changed; lays out from the nearest fixed-size node at or above a change (a relayout boundary); and does its own pixel rounding, from absolute positions, for the nodes it laid out. Taffy's rounding is off.
+- Painting and hit-testing find the part of a long row or column that is in view by binary search.
+- **Retained display lists (§3.5) are deferred**, with the user's approval: with search-based culling, repainting what is visible costs about 0.02 ms.
+- **Structural changes are left proportional to row count**, with the user's approval: inserting, deleting or sorting rows resizes the content column, which has no boundary below the root. Resize is a full layout too. Revisit only if a measurement asks for it.
+- Exit check: in `fine` mode with every row built, for hover, typing and a zero-dependent edit, (1) the layout-stage median is under 0.05 ms at 300, 1,000, 3,000 and 10,000 rows; (2) the paint-stage median at 10,000 rows is within 25% of its value at 300; (3) parity and pixel identity hold, and no workload's CPU-only median is more than 10% slower than at `00b988e`.
+
+M3 results (commit `2fcc7ac`, CPU-only p50 at 3,000 rows unless stated):
+
+- (1) is met: 0.000 to 0.001 ms at every size.
+- (2) is met: paint is 10% to 12% higher at 10,000 rows than at 300 (0.024 ms against 0.022 ms).
+- (3) is met: no workload is slower than in M2, and most are faster.
+- With every row built, a `fine` hover is 0.14 ms (3.6 ms in M2) and stays between 0.14 and 0.15 ms from 300 to 10,000 rows. `coarse` hover is 9.8 ms, nearly all of it build.
+- With every row built, `fine` takes 0.01x to 0.02x of `coarse`'s CPU time on single-cell changes, 0.12x on an edit with 1,000 dependents, and 1.08x to 1.14x on whole-screen changes (sheet switch, all-dependents edit). The crossover lies between 1,000 and 36,000 changed cells and has not been located.
+- Whole-screen changes are faster than in M2 in both modes (all-dependents edit: `coarse` 70 to 42 ms, `fine` 74 to 48 ms), because laying out 36,000 cells from their own boundaries is cheaper than one layout from the root.
+
 To do:
 
 - **Profile `coarse`.** Its build stage with every row built is about 10 ms against M1's 5.2 ms, and 24 ms on sort. Nothing has been profiled; the suspects are creating a candidate element per cell (a boxed `deps` and an `Rc` closure each), signal reads, and, for sort, redoing every subscription when reads come in a new order. Find out where the time goes before changing anything.
 
 Findings recorded, not acted on:
+
+- After M3, inserting or deleting a row with every row built still spends about 9 ms in layout at 3,000 rows (38 ms CPU at 10,000 rows in a single run), sort 3.3 to 4.5 ms, and resize 15 ms.
+- After M3, retained memory per cell with every row built is 5.0 kB in `coarse` and 5.2 kB in `fine`, and tearing the full grid down takes 11.6 ms and 26.9 ms.
+- What remains of a `fine` single-cell change is GPU submit (about 0.12 ms) and paint (0.02 ms); build and layout together are under 0.02 ms.
 
 - The mirror's sync step costs about 1.5 ms on an all-dependents edit (state stage 5.3 ms in M1, 6.8 to 7.5 ms now, for 36,000 changed cells) and under 0.02 ms elsewhere.
 - `coarse` sort with every row built spends 24 ms in build: a reordered list reads its signals in a new order, so every subscription is redone.
@@ -196,4 +218,4 @@ Findings recorded, not acted on:
 - Retained memory per cell with every row built: engine 4.4 kB, Iced 2.4 kB.
 - The engine's GPU wait is about 0.1 ms longer than Iced's on light frames; cause unknown.
 - With every row built, hover spends 5.2 ms in build and 3.8 ms in layout. Virtualized, build is 0.07 ms, so `fine` mode can only show a difference on the full grid until M3.
-- Hit-testing scans a container's children linearly.
+- (Resolved in M3) Hit-testing scanned a container's children linearly.
