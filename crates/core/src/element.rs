@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use layout::{Dim, Direction, LayoutStyle};
+use layout::{Align, Dim, Direction, LayoutStyle, Padding};
 use render::{Border, Color};
 
 use crate::reactive::Runtime;
@@ -165,8 +165,62 @@ impl<S> El<S> {
         self
     }
 
-    pub fn padding(mut self, horizontal: f32, vertical: f32) -> Self {
-        self.style.layout.padding = (horizontal, vertical);
+    /// Padding on the left and right, and on the top and bottom.
+    pub fn padding(self, horizontal: f32, vertical: f32) -> Self {
+        self.padding_each(horizontal, vertical, horizontal, vertical)
+    }
+
+    /// Padding on each side.
+    pub fn padding_each(mut self, left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        self.style.layout.padding = Padding {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        self
+    }
+
+    /// Space between neighbouring children.
+    pub fn gap(mut self, pixels: f32) -> Self {
+        self.style.layout.gap = pixels;
+        self
+    }
+
+    /// Where children sit along the direction they are laid out in.
+    pub fn justify(mut self, justify: Align) -> Self {
+        self.style.layout.justify = justify;
+        self
+    }
+
+    /// Where children sit across the direction they are laid out in.
+    pub fn align(mut self, align: Align) -> Self {
+        self.style.layout.align = align;
+        self
+    }
+
+    /// Children in the middle, both along and across.
+    pub fn center(self) -> Self {
+        self.justify(Align::Center).align(Align::Center)
+    }
+
+    /// Takes a share of the parent's spare space along the parent's
+    /// direction. Siblings that grow split it in proportion to their shares.
+    pub fn grow(mut self, share: f32) -> Self {
+        self.style.layout.grow = share;
+        self
+    }
+
+    /// Takes all the width the parent has left, and the height of its content.
+    pub fn fill_width(mut self) -> Self {
+        self.style.layout.width = Dim::Fill;
+        self
+    }
+
+    /// Takes the element out of the flow and places it at an offset from its
+    /// parent's top-left corner. Later siblings are drawn over earlier ones.
+    pub fn absolute(mut self, x: f32, y: f32) -> Self {
+        self.style.layout.absolute = Some((x, y));
         self
     }
 

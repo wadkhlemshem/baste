@@ -14,7 +14,7 @@ mod reactive;
 mod ui;
 
 pub use element::{El, Style, column, keyed_column, row, scope, scroll, text};
-pub use layout::{Dim, Direction, LayoutStyle};
+pub use layout::{Align, Dim, Direction, LayoutStyle, Padding};
 pub use reactive::{Runtime, ScopeId, Selector, SelectorKey, Signal};
 pub use render::{Border, Color, Rect};
 pub use ui::{Action, BuildStats, Event, Mode, Ui};

@@ -25,17 +25,50 @@ pub enum Direction {
     Column,
 }
 
+/// Where children sit in the space their parent has to spare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+    /// Along the direction of the parent only: the first child at the start,
+    /// the last at the end, and the spare space shared out between them.
+    SpaceBetween,
+}
+
+/// Padding on each side, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Padding {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayoutStyle {
     pub width: Dim,
     pub height: Dim,
     /// The axis children are placed along.
     pub direction: Direction,
-    /// Horizontal and vertical padding.
-    pub padding: (f32, f32),
+    pub padding: Padding,
+    /// Space between neighbouring children.
+    pub gap: f32,
+    /// Where children sit along the direction.
+    pub justify: Align,
+    /// Where children sit across the direction. `SpaceBetween` acts as `Start`.
+    pub align: Align,
+    /// The share of the parent's spare space, along the parent's direction,
+    /// that this node takes. Zero takes none. Nodes that grow start from
+    /// nothing, so equal shares give equal sizes.
+    pub grow: f32,
     /// Children may be larger than this node and are clipped to it, instead
     /// of this node growing to fit them.
     pub scroll: bool,
+    /// Taken out of the flow and placed at this offset from the parent's
+    /// top-left corner. Such a node does not affect its siblings.
+    pub absolute: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,7 +103,8 @@ struct Info {
 
 fn fixed_size(style: &LayoutStyle) -> Option<(f32, f32)> {
     match (style.width, style.height) {
-        (Dim::Px(width), Dim::Px(height)) => Some((width, height)),
+        // A node that grows takes its size from its parent, whatever it asks for.
+        (Dim::Px(width), Dim::Px(height)) if style.grow == 0.0 => Some((width, height)),
         _ => None,
     }
 }
@@ -116,15 +150,24 @@ fn convert(style: &LayoutStyle) -> Style {
     // left, which works on either axis without knowing the parent's direction.
     // Everything else keeps its size.
     let fills = style.width == Dim::Fill || style.height == Dim::Fill;
+    let grows = style.grow > 0.0;
     let overflow = if style.scroll {
         Overflow::Scroll
     } else {
         Overflow::Visible
     };
-    let (horizontal, vertical) = (
-        LengthPercentage::length(style.padding.0),
-        LengthPercentage::length(style.padding.1),
-    );
+    let length = LengthPercentage::length;
+    let across = match style.align {
+        Align::Start | Align::SpaceBetween => AlignItems::START,
+        Align::Center => AlignItems::CENTER,
+        Align::End => AlignItems::END,
+    };
+    let along = match style.justify {
+        Align::Start => JustifyContent::START,
+        Align::Center => JustifyContent::CENTER,
+        Align::End => JustifyContent::END,
+        Align::SpaceBetween => JustifyContent::SPACE_BETWEEN,
+    };
     Style {
         display: Display::Flex,
         flex_direction: match style.direction {
@@ -135,23 +178,51 @@ fn convert(style: &LayoutStyle) -> Style {
             width: dimension(style.width),
             height: dimension(style.height),
         },
-        min_size: if fills || style.scroll {
-            Size::zero().map(|_: f32| LengthPercentageAuto::length(0.0))
+        min_size: if fills || grows || style.scroll {
+            Size {
+                width: LengthPercentageAuto::length(0.0),
+                height: LengthPercentageAuto::length(0.0),
+            }
         } else {
             Size::auto()
         },
-        flex_shrink: if fills { 1.0 } else { 0.0 },
-        align_items: AlignItems::START,
+        flex_grow: style.grow,
+        flex_basis: if grows {
+            Dimension::length(0.0)
+        } else {
+            Dimension::auto()
+        },
+        flex_shrink: if fills || grows { 1.0 } else { 0.0 },
+        align_items: across,
+        justify_content: along,
+        gap: Size {
+            width: length(style.gap),
+            height: length(style.gap),
+        },
         overflow: Point {
             x: overflow,
             y: overflow,
         },
         scrollbar_width: 0.0,
         padding: Rect {
-            left: horizontal,
-            right: horizontal,
-            top: vertical,
-            bottom: vertical,
+            left: length(style.padding.left),
+            right: length(style.padding.right),
+            top: length(style.padding.top),
+            bottom: length(style.padding.bottom),
+        },
+        position: if style.absolute.is_some() {
+            Position::Absolute
+        } else {
+            Position::Relative
+        },
+        inset: match style.absolute {
+            Some((x, y)) => Rect {
+                left: LengthPercentageAuto::length(x),
+                top: LengthPercentageAuto::length(y),
+                right: LengthPercentageAuto::auto(),
+                bottom: LengthPercentageAuto::auto(),
+            },
+            None => Rect::auto(),
         },
         ..Style::default()
     }
@@ -415,7 +486,12 @@ mod tests {
     fn padding_offsets_content_and_intrinsic_size_sizes_a_leaf() {
         let mut tree = LayoutTree::new();
         let cell = tree.create(&LayoutStyle {
-            padding: (4.0, 2.0),
+            padding: Padding {
+                left: 4.0,
+                right: 4.0,
+                top: 2.0,
+                bottom: 2.0,
+            },
             ..px(100.0, 20.0)
         });
         let text = tree.create(&LayoutStyle::default());
@@ -507,8 +583,18 @@ mod tests {
             } else {
                 Direction::Column
             },
-            padding: (rng.below(3) as f32, rng.below(3) as f32),
+            padding: Padding {
+                left: rng.below(3) as f32,
+                top: rng.below(3) as f32,
+                right: rng.below(2) as f32,
+                bottom: rng.below(2) as f32,
+            },
+            gap: rng.below(3) as f32,
+            justify: [Align::Start, Align::Center, Align::End, Align::SpaceBetween][rng.below(4)],
+            align: [Align::Start, Align::Center, Align::End][rng.below(3)],
+            grow: [0.0, 0.0, 1.0][rng.below(3)],
             scroll: false,
+            absolute: None,
         }
     }
 
@@ -663,7 +749,11 @@ mod tests {
         let rows: Vec<LayoutId> = (0..50)
             .map(|_| {
                 let cell = tree.create(&LayoutStyle {
-                    padding: (4.0, 0.0),
+                    padding: Padding {
+                        left: 4.0,
+                        right: 4.0,
+                        ..Padding::default()
+                    },
                     ..px(100.0, 20.0)
                 });
                 let text = tree.create(&LayoutStyle::default());
@@ -699,5 +789,106 @@ mod tests {
         assert!(tree.dirty_root);
         tree.compute(root, 400.0, 2000.0);
         assert_eq!(at(&tree, rows[20]), (0.0, 410.0, 100.0, 20.0));
+    }
+
+    fn fill() -> LayoutStyle {
+        LayoutStyle {
+            width: Dim::Fill,
+            height: Dim::Fill,
+            ..LayoutStyle::default()
+        }
+    }
+
+    #[test]
+    fn gaps_separate_children_and_growing_children_share_what_is_left() {
+        let mut tree = LayoutTree::new();
+        let root = tree.create(&LayoutStyle {
+            direction: Direction::Row,
+            gap: 16.0,
+            ..fill()
+        });
+        let fixed = tree.create(&px(100.0, 50.0));
+        let cards: Vec<LayoutId> = (0..3)
+            .map(|_| {
+                tree.create(&LayoutStyle {
+                    grow: 1.0,
+                    height: Dim::Px(50.0),
+                    ..LayoutStyle::default()
+                })
+            })
+            .collect();
+        tree.set_children(root, &[fixed, cards[0], cards[1], cards[2]]);
+        tree.compute(root, 448.0, 100.0);
+        // 448 - 100 - 3 gaps of 16 leaves 300 for three equal cards.
+        assert_eq!(at(&tree, cards[0]), (116.0, 0.0, 100.0, 50.0));
+        assert_eq!(at(&tree, cards[2]), (348.0, 0.0, 100.0, 50.0));
+    }
+
+    #[test]
+    fn children_are_justified_along_and_aligned_across_the_direction() {
+        let mut tree = LayoutTree::new();
+        let style = |justify, align| LayoutStyle {
+            direction: Direction::Row,
+            justify,
+            align,
+            ..px(200.0, 100.0)
+        };
+        let root = tree.create(&fill());
+        let boxes: Vec<LayoutId> = [
+            (Align::Center, Align::Center),
+            (Align::End, Align::End),
+            (Align::SpaceBetween, Align::Start),
+        ]
+        .into_iter()
+        .map(|(justify, align)| tree.create(&style(justify, align)))
+        .collect();
+        let children: Vec<Vec<LayoutId>> = boxes
+            .iter()
+            .map(|_| (0..2).map(|_| tree.create(&px(40.0, 20.0))).collect())
+            .collect();
+        for (parent, kids) in boxes.iter().zip(&children) {
+            tree.set_children(*parent, kids);
+        }
+        tree.set_children(root, &boxes);
+        tree.compute(root, 400.0, 400.0);
+        assert_eq!(
+            (at(&tree, children[0][0]), at(&tree, children[0][1])),
+            ((60.0, 40.0, 40.0, 20.0), (100.0, 40.0, 40.0, 20.0))
+        );
+        assert_eq!(at(&tree, children[1][1]), (160.0, 80.0, 40.0, 20.0));
+        assert_eq!(
+            (at(&tree, children[2][0]), at(&tree, children[2][1])),
+            ((0.0, 0.0, 40.0, 20.0), (160.0, 0.0, 40.0, 20.0))
+        );
+    }
+
+    #[test]
+    fn padding_differs_per_side_and_an_absolute_child_leaves_the_flow() {
+        let mut tree = LayoutTree::new();
+        let root = tree.create(&LayoutStyle {
+            padding: Padding {
+                left: 10.0,
+                top: 20.0,
+                right: 30.0,
+                bottom: 40.0,
+            },
+            ..LayoutStyle::default()
+        });
+        let first = tree.create(&px(50.0, 50.0));
+        let floating = tree.create(&LayoutStyle {
+            absolute: Some((7.0, 9.0)),
+            ..px(300.0, 300.0)
+        });
+        let second = tree.create(&px(50.0, 50.0));
+        tree.set_children(root, &[first, floating, second]);
+        tree.compute(root, 500.0, 500.0);
+        assert_eq!(at(&tree, first), (10.0, 20.0, 50.0, 50.0));
+        assert_eq!(at(&tree, second), (10.0, 70.0, 50.0, 50.0));
+        assert_eq!(at(&tree, floating), (7.0, 9.0, 300.0, 300.0));
+        assert_eq!(
+            at(&tree, root),
+            (0.0, 0.0, 90.0, 160.0),
+            "sized by its flow children and padding"
+        );
     }
 }
