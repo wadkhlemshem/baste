@@ -16,12 +16,12 @@
 //! | `layout`       | `UserInterface::build`: widget-tree diff **and** layout, which Iced does not separate |
 //! | `paint`        | the redraw event, then `UserInterface::draw`          |
 //! | `gpu_submit`   | `Renderer::present` into an off-screen texture        |
-//! | `gpu_complete` | blocking until the GPU has finished that submission   |
+//! | `gpu_complete` | spinning until the GPU has finished that submission   |
 //!
 //! Key presses skip the widget tree and reach the app as [`Msg::Key`], which
 //! is what a `keyboard::listen()` subscription does in the windowed app.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use harness::{Driver, Input, Key, Recorder, Script, Stage};
 use iced::advanced::{clipboard, renderer};
@@ -61,6 +61,27 @@ fn target(device: &wgpu::Device, format: wgpu::TextureFormat, size: Size<u32>) -
             view_formats: &[],
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Blocks until the GPU has finished every submission.
+///
+/// This spins instead of using wgpu's blocking wait, because on Metal that
+/// wait sleeps in 1 ms steps: it reported about 1.3 or 1.5 ms for any frame,
+/// which hid the real GPU time and added a step-shaped error to frame totals.
+fn wait_for_gpu(device: &wgpu::Device, submission: wgpu::SubmissionIndex) {
+    let start = Instant::now();
+    loop {
+        match device.poll(wgpu::PollType::Poll) {
+            Ok(status) if !status.is_queue_empty() => {}
+            _ => return,
+        }
+        if start.elapsed() > Duration::from_secs(1) {
+            // Something is stuck; stop burning a core and let wgpu wait.
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None });
+            return;
+        }
+        std::hint::spin_loop();
+    }
 }
 
 impl IcedDriver {
@@ -210,7 +231,7 @@ impl Driver for IcedDriver {
             };
             {
                 let _stage = Stage::GpuComplete.enter();
-                let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None });
+                wait_for_gpu(device, submission);
             }
 
             recorder.end(frame);
