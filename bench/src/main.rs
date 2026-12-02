@@ -48,7 +48,7 @@ struct Args {
     mode: Mode,
     #[arg(long, value_enum, default_value = "both")]
     grid: Grid,
-    /// Only run workloads whose name contains this.
+    /// Only run workloads whose name contains one of these, separated by commas.
     #[arg(long)]
     filter: Option<String>,
     /// Where result directories are created.
@@ -256,7 +256,11 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
     let workloads: Vec<workloads::Workload> = grids
         .iter()
         .flat_map(|&virtualized| workloads::all(args.rows, virtualized))
-        .filter(|w| args.filter.as_ref().is_none_or(|f| w.name.contains(f.as_str())))
+        .filter(|w| {
+            args.filter
+                .as_ref()
+                .is_none_or(|f| f.split(',').any(|part| w.name.contains(part)))
+        })
         .collect();
 
     // Runs are interleaved: every workload once, then every workload again.

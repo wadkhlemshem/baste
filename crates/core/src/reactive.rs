@@ -8,10 +8,20 @@
 //!
 //! Everything goes through an explicit `&mut Runtime`. There is no global
 //! state.
+//!
+//! # Re-running a scope
+//!
+//! A scope keeps the list of what it read, in order. When it runs again, each
+//! read is matched against that list: a read that comes at the same place as
+//! last time, or within [`LOOKAHEAD`] entries of it, keeps its subscription
+//! and costs a comparison. Only reads that are new are subscribed, and only
+//! reads that were not repeated are unsubscribed. A scope that reads mostly
+//! the same things in mostly the same order, which is the usual case,
+//! therefore does almost no subscription work. A scope whose reads come in a
+//! different order altogether (a sorted list, say) subscribes afresh.
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::hash::Hash;
 use std::marker::PhantomData;
 
 /// Something that can be re-run when what it read changes.
@@ -64,12 +74,57 @@ impl<K> Clone for Selector<K> {
 
 impl<K> Copy for Selector<K> {}
 
+/// A key a [`Selector`] can select: anything that maps to 64 bits without
+/// two keys sharing a value.
+pub trait SelectorKey: Copy + Eq + 'static {
+    fn to_bits(self) -> u64;
+}
+
+impl SelectorKey for u32 {
+    fn to_bits(self) -> u64 {
+        self as u64
+    }
+}
+
+impl SelectorKey for u64 {
+    fn to_bits(self) -> u64 {
+        self
+    }
+}
+
+impl SelectorKey for usize {
+    fn to_bits(self) -> u64 {
+        self as u64
+    }
+}
+
+/// One read a scope made during a run. Each stands for one subscription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Read {
+    /// The arena slot that was read, and its generation at the time.
+    slot: u32,
+    generation: u32,
+    /// For a selector, the key asked about. Zero for a signal.
+    key: u64,
+}
+
+/// How far ahead in a scope's previous reads to look for the current one
+/// before treating it as new. Large enough to step over a spreadsheet row
+/// (12 cells of 3 reads) that was removed.
+const LOOKAHEAD: usize = 48;
+
 /// What the arena stores per slot, with the value's type erased.
 trait Source: Any {
-    /// Forgets `scope` as a subscriber.
-    fn unsubscribe(&mut self, scope: ScopeId);
+    /// Undoes one subscription of `scope`.
+    fn unsubscribe(&mut self, scope: ScopeId, read: Read);
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+fn remove_one(scopes: &mut Vec<ScopeId>, scope: ScopeId) {
+    if let Some(at) = scopes.iter().rposition(|s| *s == scope) {
+        scopes.swap_remove(at);
+    }
 }
 
 struct SignalState<T> {
@@ -78,10 +133,8 @@ struct SignalState<T> {
 }
 
 impl<T: 'static> Source for SignalState<T> {
-    fn unsubscribe(&mut self, scope: ScopeId) {
-        if let Some(at) = self.subscribers.iter().position(|s| *s == scope) {
-            self.subscribers.swap_remove(at);
-        }
+    fn unsubscribe(&mut self, scope: ScopeId, _read: Read) {
+        remove_one(&mut self.subscribers, scope);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -95,20 +148,16 @@ impl<T: 'static> Source for SignalState<T> {
 
 struct SelectorState<K> {
     selected: Option<K>,
-    subscribers: HashMap<K, Vec<ScopeId>>,
-    /// The keys each scope asked about, so it can be unsubscribed without
-    /// searching every key.
-    keys_of: HashMap<ScopeId, Vec<K>>,
+    /// Subscribers per key, by the key's bits.
+    subscribers: HashMap<u64, Vec<ScopeId>>,
 }
 
-impl<K: Copy + Eq + Hash + 'static> Source for SelectorState<K> {
-    fn unsubscribe(&mut self, scope: ScopeId) {
-        for key in self.keys_of.remove(&scope).unwrap_or_default() {
-            if let Some(scopes) = self.subscribers.get_mut(&key) {
-                scopes.retain(|s| *s != scope);
-                if scopes.is_empty() {
-                    self.subscribers.remove(&key);
-                }
+impl<K: SelectorKey> Source for SelectorState<K> {
+    fn unsubscribe(&mut self, scope: ScopeId, read: Read) {
+        if let Some(scopes) = self.subscribers.get_mut(&read.key) {
+            remove_one(scopes, scope);
+            if scopes.is_empty() {
+                self.subscribers.remove(&read.key);
             }
         }
     }
@@ -132,8 +181,12 @@ struct ScopeState {
     generation: u32,
     alive: bool,
     dirty: bool,
-    /// Arena slots this scope subscribed to during its last run.
-    sources: Vec<u32>,
+    /// What this scope read during its last run, in order. While it runs
+    /// again, the entries before `cursor` have been matched or dropped.
+    reads: Vec<Read>,
+    cursor: usize,
+    /// What the scope has read so far in the run in progress.
+    reading: Vec<Read>,
 }
 
 /// The arena of signals and the bookkeeping of who read what.
@@ -201,6 +254,52 @@ impl Runtime {
         self.running.last().copied()
     }
 
+    /// Notes a read by the running scope. Returns whether the read is new,
+    /// in which case the caller must subscribe the scope to its source.
+    fn note(&mut self, reader: ScopeId, read: Read) -> bool {
+        let state = &mut self.scopes[reader.index as usize];
+        state.reading.push(read);
+        if state.reads.get(state.cursor) == Some(&read) {
+            state.cursor += 1;
+            return false;
+        }
+        let ahead = state.reads[state.cursor.min(state.reads.len())..]
+            .iter()
+            .take(LOOKAHEAD)
+            .position(|r| *r == read);
+        let Some(ahead) = ahead else { return true };
+        // The reads in between were not repeated: drop their subscriptions.
+        let (from, to) = (state.cursor, state.cursor + ahead);
+        state.cursor = to + 1;
+        for at in from..to {
+            let skipped = self.scopes[reader.index as usize].reads[at];
+            self.unsubscribe(reader, skipped);
+        }
+        false
+    }
+
+    fn unsubscribe(&mut self, scope: ScopeId, read: Read) {
+        let slot = &mut self.slots[read.slot as usize];
+        if slot.generation == read.generation
+            && let Some(source) = slot.source.as_deref_mut()
+        {
+            source.unsubscribe(scope, read);
+        }
+    }
+
+    /// Drops the subscriptions for the scope's previous reads from `cursor`
+    /// on, and makes the reads of the run in progress the previous ones.
+    fn finish_reads(&mut self, scope: ScopeId) {
+        let state = &mut self.scopes[scope.index as usize];
+        let stale: Vec<Read> = state.reads.drain(state.cursor.min(state.reads.len())..).collect();
+        std::mem::swap(&mut state.reads, &mut state.reading);
+        state.reading.clear();
+        state.cursor = 0;
+        for read in stale {
+            self.unsubscribe(scope, read);
+        }
+    }
+
     fn mark_dirty(scopes: &mut [ScopeState], dirty: &mut Vec<ScopeId>, scope: ScopeId) {
         let state = &mut scopes[scope.index as usize];
         if state.alive && state.generation == scope.generation && !state.dirty {
@@ -230,11 +329,10 @@ impl Runtime {
 
     // ---- Selectors.
 
-    pub fn selector<K: Copy + Eq + Hash + 'static>(&mut self, selected: Option<K>) -> Selector<K> {
+    pub fn selector<K: SelectorKey>(&mut self, selected: Option<K>) -> Selector<K> {
         let state = SelectorState {
             selected,
             subscribers: HashMap::new(),
-            keys_of: HashMap::new(),
         };
         let (index, generation) = self.insert(Box::new(state));
         Selector {
@@ -261,7 +359,9 @@ impl Runtime {
                     generation: 0,
                     alive: true,
                     dirty: false,
-                    sources: Vec::new(),
+                    reads: Vec::new(),
+                    cursor: 0,
+                    reading: Vec::new(),
                 });
                 ScopeId {
                     index: self.scopes.len() as u32 - 1,
@@ -277,26 +377,15 @@ impl Runtime {
             .is_some_and(|s| s.alive && s.generation == scope.generation)
     }
 
-    fn unsubscribe_all(&mut self, scope: ScopeId) {
-        let sources = std::mem::take(&mut self.scopes[scope.index as usize].sources);
-        for index in &sources {
-            if let Some(source) = self.slots[*index as usize].source.as_deref_mut() {
-                source.unsubscribe(scope);
-            }
-        }
-        // Keep the allocation for the next run.
-        let state = &mut self.scopes[scope.index as usize];
-        state.sources = sources;
-        state.sources.clear();
-    }
-
     /// Frees a scope: it is unsubscribed from everything and never marked
     /// dirty again.
     pub fn dispose_scope(&mut self, scope: ScopeId) {
         if !self.scope_is_current(scope) {
             return;
         }
-        self.unsubscribe_all(scope);
+        // As a run that read nothing.
+        self.scopes[scope.index as usize].cursor = 0;
+        self.finish_reads(scope);
         let state = &mut self.scopes[scope.index as usize];
         state.alive = false;
         state.dirty = false;
@@ -304,16 +393,18 @@ impl Runtime {
         self.free_scopes.push(scope.index);
     }
 
-    /// Runs `body` as `scope`: the scope's subscriptions are replaced by what
-    /// `body` reads, and it is no longer dirty. Runs may nest; a read belongs
-    /// to the innermost running scope only.
+    /// Runs `body` as `scope`: afterwards the scope is subscribed to exactly
+    /// what `body` read, and it is no longer dirty. Runs may nest; a read
+    /// belongs to the innermost running scope only.
     pub fn run<R>(&mut self, scope: ScopeId, body: impl FnOnce(&mut Runtime) -> R) -> R {
         assert!(self.scope_is_current(scope), "ran a disposed scope");
-        self.unsubscribe_all(scope);
-        self.scopes[scope.index as usize].dirty = false;
+        let state = &mut self.scopes[scope.index as usize];
+        state.dirty = false;
+        state.cursor = 0;
         self.running.push(scope);
         let result = body(self);
         self.running.pop();
+        self.finish_reads(scope);
         result
     }
 
@@ -340,12 +431,16 @@ const DISPOSED: &str = "read or wrote a signal that has been disposed";
 impl<T: 'static> Signal<T> {
     fn subscribe(self, rt: &mut Runtime) {
         let Some(reader) = rt.reader() else { return };
-        let state: &mut SignalState<T> = rt.source_mut(self.index, self.generation).expect(DISPOSED);
-        // A scope often reads a signal twice in a row; subscribing twice
-        // would be harmless but wasteful.
-        if state.subscribers.last() != Some(&reader) {
+        if rt.note(
+            reader,
+            Read {
+                slot: self.index,
+                generation: self.generation,
+                key: 0,
+            },
+        ) {
+            let state: &mut SignalState<T> = rt.source_mut(self.index, self.generation).expect(DISPOSED);
             state.subscribers.push(reader);
-            rt.scopes[reader.index as usize].sources.push(self.index);
         }
     }
 
@@ -409,27 +504,30 @@ impl<T: 'static> Signal<T> {
     }
 }
 
-impl<K: Copy + Eq + Hash + 'static> Selector<K> {
+impl<K: SelectorKey> Selector<K> {
     /// Whether `key` is the selected one. Subscribes the running scope to
     /// that answer: it is marked dirty when `key` becomes or stops being
     /// selected, and not when the selection moves between other keys.
     pub fn is(self, rt: &mut Runtime, key: K) -> bool {
-        let reader = rt.reader();
+        let bits = key.to_bits();
+        let new = match rt.reader() {
+            Some(reader) => rt
+                .note(
+                    reader,
+                    Read {
+                        slot: self.index,
+                        generation: self.generation,
+                        key: bits,
+                    },
+                )
+                .then_some(reader),
+            None => None,
+        };
         let state: &mut SelectorState<K> = rt.source_mut(self.index, self.generation).expect(DISPOSED);
-        let selected = state.selected == Some(key);
-        if let Some(reader) = reader {
-            let scopes = state.subscribers.entry(key).or_default();
-            if scopes.last() != Some(&reader) {
-                scopes.push(reader);
-                let keys = state.keys_of.entry(reader).or_default();
-                let first = keys.is_empty();
-                keys.push(key);
-                if first {
-                    rt.scopes[reader.index as usize].sources.push(self.index);
-                }
-            }
+        if let Some(reader) = new {
+            state.subscribers.entry(bits).or_default().push(reader);
         }
-        selected
+        state.selected == Some(key)
     }
 
     /// The selected key, without subscribing.
@@ -455,7 +553,11 @@ impl<K: Copy + Eq + Hash + 'static> Selector<K> {
             return false;
         }
         for affected in [state.selected, key].into_iter().flatten() {
-            for &scope in state.subscribers.get(&affected).map_or(&[][..], Vec::as_slice) {
+            for &scope in state
+                .subscribers
+                .get(&affected.to_bits())
+                .map_or(&[][..], Vec::as_slice)
+            {
                 Runtime::mark_dirty(scopes, dirty, scope);
             }
         }
@@ -647,5 +749,137 @@ mod tests {
         rt.run(root, |_| ());
         hovered.set(&mut rt, Some(7));
         assert!(rt.take_dirty().is_empty());
+    }
+
+    /// Subscriptions held across all scopes.
+    fn subscriptions(rt: &Runtime) -> usize {
+        rt.scopes.iter().map(|s| s.reads.len()).sum()
+    }
+
+    #[test]
+    fn a_rerun_that_reads_the_same_things_changes_no_subscription() {
+        let mut rt = Runtime::new();
+        let signals: Vec<Signal<u32>> = (0..50).map(|i| rt.signal(i)).collect();
+        let hovered = rt.selector::<u32>(None);
+        let scope = rt.create_scope();
+        let body = |rt: &mut Runtime| {
+            signals
+                .iter()
+                .enumerate()
+                .map(|(key, s)| s.get(rt) + hovered.is(rt, key as u32) as u32)
+                .sum::<u32>()
+        };
+        rt.run(scope, body);
+        let before = rt.scopes[scope.index as usize].reads.clone();
+        assert_eq!(before.len(), 100);
+        for _ in 0..3 {
+            rt.run(scope, body);
+        }
+        assert_eq!(rt.scopes[scope.index as usize].reads, before);
+        assert_eq!(subscriptions(&rt), 100, "no subscription was added or left behind");
+        // Still subscribed exactly once to each.
+        signals[7].set(&mut rt, 700);
+        assert_eq!(rt.take_dirty(), [scope]);
+        rt.run(scope, body);
+        hovered.set(&mut rt, Some(49));
+        assert_eq!(rt.take_dirty(), [scope]);
+    }
+
+    #[test]
+    fn a_rerun_that_diverges_midway_ends_subscribed_to_exactly_what_it_read() {
+        let mut rt = Runtime::new();
+        let (a, b, c, d) = (rt.signal(1), rt.signal(2), rt.signal(3), rt.signal(4));
+        let which = rt.selector::<u32>(None);
+        let scope = rt.create_scope();
+        rt.run(scope, |rt| {
+            (a.get(rt), b.get(rt), which.is(rt, 1), which.is(rt, 2), c.get(rt))
+        });
+        // Same start, then different reads, a different key, and fewer reads.
+        rt.run(scope, |rt| (a.get(rt), d.get(rt), which.is(rt, 3)));
+
+        for (signal, expected) in [(b, false), (c, false), (a, true), (d, true)] {
+            signal.set(&mut rt, 100);
+            assert_eq!(rt.is_dirty(scope), expected);
+            rt.run(scope, |rt| (a.get(rt), d.get(rt), which.is(rt, 3)));
+        }
+        which.set(&mut rt, Some(1));
+        which.set(&mut rt, Some(2));
+        assert!(!rt.is_dirty(scope), "keys 1 and 2 are no longer asked about");
+        which.set(&mut rt, Some(3));
+        assert!(rt.is_dirty(scope));
+
+        // A run that reads nothing leaves the scope subscribed to nothing.
+        rt.run(scope, |_| ());
+        a.set(&mut rt, 5);
+        which.set(&mut rt, None);
+        assert!(!rt.is_dirty(scope));
+    }
+
+    #[test]
+    fn a_reused_slot_is_not_mistaken_for_the_signal_read_last_time() {
+        let mut rt = Runtime::new();
+        let old = rt.signal(1);
+        let scope = rt.create_scope();
+        rt.run(scope, |rt| old.get(rt));
+        rt.dispose(old);
+        let new = rt.signal(2);
+        assert_eq!(rt.run(scope, |rt| new.get(rt)), 2);
+        new.set(&mut rt, 3);
+        assert!(
+            rt.is_dirty(scope),
+            "the scope subscribed to the new signal in the reused slot"
+        );
+    }
+
+    #[test]
+    fn two_scopes_reading_one_selector_do_not_disturb_each_other() {
+        let mut rt = Runtime::new();
+        let which = rt.selector::<u32>(None);
+        let (first, second) = (rt.create_scope(), rt.create_scope());
+        rt.run(first, |rt| (which.is(rt, 1), which.is(rt, 2)));
+        rt.run(second, |rt| (which.is(rt, 2), which.is(rt, 3)));
+        rt.run(first, |rt| which.is(rt, 9));
+        which.set(&mut rt, Some(2));
+        assert_eq!(rt.take_dirty(), [second]);
+        rt.dispose_scope(second);
+        rt.run(first, |rt| which.is(rt, 2));
+        which.set(&mut rt, Some(3));
+        assert_eq!(rt.take_dirty(), [first]);
+    }
+
+    #[test]
+    fn reads_inserted_or_removed_in_the_middle_keep_the_rest_subscribed() {
+        let mut rt = Runtime::new();
+        let signals: Vec<Signal<u32>> = (0..200).map(|i| rt.signal(i)).collect();
+        let scope = rt.create_scope();
+        let read = |rt: &mut Runtime, skip: std::ops::Range<usize>| {
+            for (i, s) in signals.iter().enumerate() {
+                if !skip.contains(&i) {
+                    s.get(rt);
+                }
+            }
+        };
+        let check = |rt: &mut Runtime, skip: std::ops::Range<usize>| {
+            for (i, s) in signals.iter().enumerate() {
+                s.set(rt, s.peek(rt) + 1);
+                assert_eq!(
+                    rt.is_dirty(scope),
+                    !skip.contains(&i),
+                    "signal {i} with {skip:?} skipped"
+                );
+                rt.run(scope, |rt| read(rt, skip.clone()));
+            }
+        };
+        rt.run(scope, |rt| read(rt, 0..0));
+        // Remove a run of reads near the start, then put them back.
+        rt.run(scope, |rt| read(rt, 3..40));
+        check(&mut rt, 3..40);
+        rt.run(scope, |rt| read(rt, 0..0));
+        check(&mut rt, 0..0);
+        assert_eq!(subscriptions(&rt), 200);
+        // Remove more than the look-ahead reaches: still correct, just slower.
+        rt.run(scope, |rt| read(rt, 10..150));
+        check(&mut rt, 10..150);
+        assert_eq!(subscriptions(&rt), 60);
     }
 }

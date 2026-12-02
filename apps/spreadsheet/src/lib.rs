@@ -35,11 +35,17 @@ pub struct Store {
     active_sheet: Signal<usize>,
     /// The rows to build, in display order.
     shown: Signal<Rc<[RowId]>>,
-    hovered: Selector<CellId>,
-    editing: Selector<CellId>,
+    /// The hovered cell and the cell being edited, by [`key`].
+    hovered: Selector<u64>,
+    editing: Selector<u64>,
     /// What has been typed into the cell being edited.
     buffer: Signal<Rc<str>>,
     virtualized: bool,
+}
+
+/// A cell as a selector key.
+fn key(id: CellId) -> u64 {
+    (id.row.index() as u64) << 16 | id.col as u64
 }
 
 fn slot(id: CellId) -> usize {
@@ -86,10 +92,10 @@ impl Store {
         if self.shown.peek_with(rt, |old| &**old != shown) {
             self.shown.set(rt, Rc::from(shown));
         }
-        self.hovered.set(rt, model.hovered());
+        self.hovered.set(rt, model.hovered().map(key));
         match model.editing() {
             Some((id, buffer)) => {
-                self.editing.set(rt, Some(id));
+                self.editing.set(rt, Some(key(id)));
                 if self.buffer.peek_with(rt, |old| &**old != buffer) {
                     self.buffer.set(rt, Rc::from(buffer));
                 }
@@ -179,11 +185,11 @@ fn grid(store: &Rc<Store>, rt: &mut Runtime) -> El<Model> {
 }
 
 fn grid_cell(store: &Store, rt: &mut Runtime, sheet: usize, id: CellId) -> El<Model> {
-    let (content, background) = if store.editing.is(rt, id) {
+    let (content, background) = if store.editing.is(rt, key(id)) {
         (store.buffer.get(rt), Some(EDITING))
     } else {
         let signal = store.cells.borrow()[sheet][slot(id)];
-        (signal.get(rt), store.hovered.is(rt, id).then_some(HOVERED))
+        (signal.get(rt), store.hovered.is(rt, key(id)).then_some(HOVERED))
     };
     cell(content, COL_W, ROW_H)
         .background(background)
