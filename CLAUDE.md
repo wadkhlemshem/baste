@@ -121,6 +121,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 | `crates/core` | The engine (package `baste-core`): signals, selectors and scopes; elements, retained tree, diff, event routing; the `coarse` and `fine` modes and fixed configurations in between. The controller goes here. |
 | `crates/platform` | winit window and input. |
 | `apps/spreadsheet` | The test app on the engine: a `Store` of signals mirrored from the `Model`, a view with candidate boundaries, a headless driver and a windowed binary. |
+| `apps/dashboard` | The dashboard test app on the engine: a `Store` of signals, views for the shell and the overview, and a headless driver. |
 | `apps/spreadsheet-iced` | The test app on Iced 0.14: the external reference. |
 | `bench` | The runner. Results go to `bench/results/<commit>_<machine>_<mode>_<UTC time>/`. |
 
@@ -225,7 +226,11 @@ M4a (dashboard port), in progress:
 
 - The app is the `app` scenario of `github.com/zortax/gui-bench`: an analytics dashboard at 30 / 300 / 1,000 / 3,000 rows. Its spec file is copied unchanged into `crates/dash-spec/src/spec.rs` (Apache-2.0, see that crate's `NOTICE`); do not edit or reformat it.
 - `dash_spec::Model` holds the app's state and behaviour, as `sheet_spec::Model` does for the spreadsheet. Hover highlights are not model state: the engine gets its own hover styling, as a framework's built-in widgets have.
-- Order of work: spec and model (done); engine features (layout gaps, per-side padding, alignment and shared width; wrapping, weighted and right-aligned text; shadows and circles; an overlay layer; hover styling and a leave handler; a clock tick); the app in `apps/dashboard` with candidates at page, card, row, cell, nav item and message card; the author's nine layout checks as tests; workloads; runs.
+- Done so far: spec and model; the engine features; the app, passing the author's nine layout checks and drawing identical pixels in five configurations. Still to do: workloads, the runner's `--app dashboard`, runs, then the Iced version.
+- A font finding: cosmic-text's default sans-serif family (Open Sans) is not installed on the machine of record, so each weight fell back to a different font (bold came out monospace). The dashboard's text system picks an installed family that has regular and bold (`TextSystem::use_family_with_weights`); the spreadsheet keeps the default, so its earlier results stand. An Iced dashboard will need the same family set.
+- A layout bug found and fixed here: a fixed-size node queued for layout inside another queued one lost its position after a later full layout. The spreadsheet has no nested fixed-size nodes, so its M3 results are unaffected.
+- Filling now depends on the parent's direction: a node that fills across its parent's direction is no longer shrinkable along it.
+- Original order of work: spec and model (done); engine features (layout gaps, per-side padding, alignment and shared width; wrapping, weighted and right-aligned text; shadows and circles; an overlay layer; hover styling and a leave handler; a clock tick); the app in `apps/dashboard` with candidates at page, card, row, cell, nav item and message card; the author's nine layout checks as tests; workloads; runs.
 - Each direction of a toggle is its own workload (the author pools them and flags that as a flaw).
 - Left out, agreed: the `list` scenario (virtual list), touchpad glide and fling, and any comparison with the author's published numbers.
 - Exit check: the nine layout checks pass at every size in every configuration; all configurations draw identical pixels on every workload; results of record for every fixed configuration at the four sizes, with a table of the best configuration per workload. No speed bar.

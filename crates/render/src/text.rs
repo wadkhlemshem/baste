@@ -78,6 +78,36 @@ impl TextSystem {
         }
     }
 
+    /// Makes the first installed family of a short list of common
+    /// sans-serif fonts that comes in a regular and a bold weight the font
+    /// of all text, and returns its name. Without this, text is set in
+    /// cosmic-text's default sans-serif family, and when that family is not
+    /// installed each weight falls back to a different font (on the machine
+    /// this was written on, bold came out in a monospace one).
+    pub fn use_family_with_weights(&mut self) -> Option<String> {
+        const CANDIDATES: [&str; 7] = [
+            "Inter",
+            "Helvetica Neue",
+            "Arial",
+            "Noto Sans",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Helvetica",
+        ];
+        let has = |fonts: &FontSystem, family: &str, weight: u16| {
+            fonts
+                .db()
+                .faces()
+                .any(|face| face.weight.0 == weight && face.families.iter().any(|(name, _)| name == family))
+        };
+        let family = CANDIDATES
+            .into_iter()
+            .find(|family| has(&self.fonts, family, 400) && has(&self.fonts, family, 700))?;
+        self.fonts.db_mut().set_sans_serif_family(family);
+        self.layouts.clear();
+        Some(family.to_owned())
+    }
+
     /// Shapes `text` on one line, in regular weight, in the default
     /// sans-serif font.
     pub fn layout(&mut self, text: &str, size: f32) -> Rc<TextLayout> {

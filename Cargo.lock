@@ -584,6 +584,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashboard"
+version = "0.0.0"
+dependencies = [
+ "baste-core",
+ "dash-spec",
+ "harness",
+ "render",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -94,6 +94,10 @@ struct Info {
     /// Width and height, if both are fixed. Nothing inside such a node can
     /// change its size, so layout can start from it: a relayout boundary.
     fixed: Option<(f32, f32)>,
+    /// The node's style as given. Part of what Taffy is told depends on the
+    /// direction of the node's parent, so the style is kept to be converted
+    /// again when the node is given to a parent.
+    style: LayoutStyle,
     /// Where the node was last placed.
     placement: Placement,
     /// The node is in the list of fixed-size nodes to lay out again.
@@ -148,12 +152,20 @@ fn dimension(dim: Dim) -> Dimension {
     }
 }
 
-fn convert(style: &LayoutStyle) -> Style {
-    // A filling node asks for all of its parent and is then shrunk to what is
-    // left, which works on either axis without knowing the parent's direction.
-    // Everything else keeps its size.
-    let fills = style.width == Dim::Fill || style.height == Dim::Fill;
+/// The Taffy style for a node, given the direction its parent lays children
+/// out in (`None` for a node with no parent).
+fn convert(style: &LayoutStyle, parent: Option<Direction>) -> Style {
+    // A filling node asks for all of its parent. Across the parent's
+    // direction that is all there is to it. Along it, the node is then
+    // shrunk to what its siblings leave, which needs it to be shrinkable and
+    // to have no minimum size. A node with no parent fills the window.
+    let fills_along = match parent {
+        Some(Direction::Row) => style.width == Dim::Fill,
+        Some(Direction::Column) => style.height == Dim::Fill,
+        None => style.width == Dim::Fill || style.height == Dim::Fill,
+    };
     let grows = style.grow > 0.0;
+    let shrinks = fills_along || grows;
     let overflow = if style.scroll {
         Overflow::Scroll
     } else {
@@ -181,7 +193,7 @@ fn convert(style: &LayoutStyle) -> Style {
             width: dimension(style.width),
             height: dimension(style.height),
         },
-        min_size: if fills || grows || style.scroll {
+        min_size: if shrinks || style.scroll {
             Size {
                 width: LengthPercentageAuto::length(0.0),
                 height: LengthPercentageAuto::length(0.0),
@@ -195,7 +207,7 @@ fn convert(style: &LayoutStyle) -> Style {
         } else {
             Dimension::auto()
         },
-        flex_shrink: if fills || grows { 1.0 } else { 0.0 },
+        flex_shrink: if shrinks { 1.0 } else { 0.0 },
         align_items: across,
         justify_content: along,
         gap: Size {
@@ -302,11 +314,12 @@ impl LayoutTree {
     pub fn create(&mut self, style: &LayoutStyle) -> LayoutId {
         let info = Info {
             fixed: fixed_size(style),
+            style: *style,
             ..Info::default()
         };
         LayoutId(
             self.taffy
-                .new_leaf_with_context(convert(style), info)
+                .new_leaf_with_context(convert(style, None), info)
                 .expect("taffy node creation cannot fail"),
         )
     }
@@ -322,8 +335,18 @@ impl LayoutTree {
     }
 
     pub fn set_style(&mut self, id: LayoutId, style: &LayoutStyle) {
-        self.taffy.set_style(id.0, convert(style)).expect("layout node exists");
-        self.info_mut(id.0).fixed = fixed_size(style);
+        let parent = self.taffy.parent(id.0).map(|parent| self.info(parent).style.direction);
+        self.taffy
+            .set_style(id.0, convert(style, parent))
+            .expect("layout node exists");
+        let old_direction = self.info(id.0).style.direction;
+        let info = self.info_mut(id.0);
+        info.fixed = fixed_size(style);
+        info.style = *style;
+        if old_direction != style.direction {
+            // The children were converted for the old direction.
+            self.reconvert_children(id.0);
+        }
         // The node's own size may have changed, which is its parent's business.
         match self.taffy.parent(id.0) {
             Some(parent) => self.invalidate(Some(parent)),
@@ -351,9 +374,28 @@ impl LayoutTree {
         self.invalidate(Some(id.0));
     }
 
+    /// Converts the style of each child of `parent` again, for the direction
+    /// `parent` has now. Only children that fill are affected.
+    fn reconvert_children(&mut self, parent: NodeId) {
+        let direction = self.info(parent).style.direction;
+        for at in 0..self.taffy.child_count(parent) {
+            let child = self
+                .taffy
+                .child_at_index(parent, at)
+                .expect("index is below the child count");
+            let style = self.info(child).style;
+            if style.width == Dim::Fill || style.height == Dim::Fill {
+                self.taffy
+                    .set_style(child, convert(&style, Some(direction)))
+                    .expect("layout node exists");
+            }
+        }
+    }
+
     pub fn set_children(&mut self, id: LayoutId, children: &[LayoutId]) {
         let children: Vec<NodeId> = children.iter().map(|c| c.0).collect();
         self.taffy.set_children(id.0, &children).expect("layout nodes exist");
+        self.reconvert_children(id.0);
         self.invalidate(Some(id.0));
     }
 
@@ -386,15 +428,38 @@ impl LayoutTree {
             self.last = Some((root.0, width, height));
             return true;
         }
-        let dirty = std::mem::take(&mut self.dirty);
+        // A queued node inside another queued node is left to the outer one,
+        // whose layout covers it. Laying a node out as a root makes Taffy
+        // forget where its parent put it; that is only safe while the parent
+        // is still due to be laid out again, which an outer node laid out
+        // earlier in this pass no longer is.
+        let queued = std::mem::take(&mut self.dirty);
+        let outermost: Vec<NodeId> = queued
+            .iter()
+            .copied()
+            .filter(|&node| {
+                let mut above = self.taffy.get_node_context(node).and_then(|_| self.taffy.parent(node));
+                while let Some(ancestor) = above {
+                    if self.info(ancestor).queued && self.info(ancestor).fixed.is_some() {
+                        return false;
+                    }
+                    above = self.taffy.parent(ancestor);
+                }
+                true
+            })
+            .collect();
+        for node in queued {
+            if let Some(info) = self.taffy.get_node_context_mut(node) {
+                info.queued = false;
+            }
+        }
         let mut any = false;
-        for node in dirty {
+        for node in outermost {
             // Removed since it was queued, or no longer of fixed size (in
             // which case the restyle queued something above it).
             let Some(info) = self.taffy.get_node_context_mut(node) else {
                 continue;
             };
-            info.queued = false;
             let Some((width, height)) = info.fixed else { continue };
             let space = Size {
                 width: AvailableSpace::Definite(width),
@@ -962,5 +1027,124 @@ mod tests {
         tree.compute_with(root, 290.0, 400.0, &mut text);
         assert_eq!(at(&tree, body), (20.0, 16.0, 250.0, 80.0));
         assert_eq!(at(&tree, card), (0.0, 0.0, 290.0, 112.0));
+    }
+
+    #[test]
+    fn filling_across_the_parent_s_direction_does_not_squeeze_along_it() {
+        let mut tree = LayoutTree::new();
+        let root = tree.create(&fill());
+        let scroll = tree.create(&LayoutStyle { scroll: true, ..fill() });
+        let content = tree.create(&LayoutStyle {
+            width: Dim::Fill,
+            ..LayoutStyle::default()
+        });
+        // Rows as wide as the list, 52 px tall: far more than the window holds.
+        let rows: Vec<LayoutId> = (0..100)
+            .map(|_| {
+                tree.create(&LayoutStyle {
+                    width: Dim::Fill,
+                    height: Dim::Px(52.0),
+                    ..LayoutStyle::default()
+                })
+            })
+            .collect();
+        tree.set_children(content, &rows);
+        tree.set_children(scroll, &[content]);
+        tree.set_children(root, &[scroll]);
+        tree.compute(root, 400.0, 300.0);
+        assert_eq!(at(&tree, rows[1]), (0.0, 52.0, 400.0, 52.0));
+        assert_eq!(at(&tree, content), (0.0, 0.0, 400.0, 5200.0));
+        assert_eq!(at(&tree, scroll), (0.0, 0.0, 400.0, 300.0));
+    }
+
+    #[test]
+    fn replacing_the_children_of_several_fixed_size_nodes_places_them_all() {
+        // A row of fixed-size slots, each holding bars standing on its floor,
+        // as in a bar chart.
+        let slot_style = LayoutStyle {
+            direction: Direction::Row,
+            align: Align::End,
+            gap: 2.0,
+            ..px(25.0, 100.0)
+        };
+        let build = |tree: &mut LayoutTree, bars: usize| {
+            let root = tree.create(&fill());
+            let chart = tree.create(&LayoutStyle {
+                direction: Direction::Row,
+                ..LayoutStyle::default()
+            });
+            let slots: Vec<LayoutId> = (0..4).map(|_| tree.create(&slot_style)).collect();
+            for &slot in &slots {
+                let children: Vec<LayoutId> = (0..bars).map(|_| tree.create(&px(8.0, 40.0))).collect();
+                tree.set_children(slot, &children);
+            }
+            tree.set_children(chart, &slots);
+            tree.set_children(root, &[chart]);
+            (root, slots)
+        };
+        let mut tree = LayoutTree::new();
+        let (root, slots) = build(&mut tree, 1);
+        tree.compute(root, 400.0, 300.0);
+
+        // Every slot gets two new bars in place of its one.
+        let mut bars = Vec::new();
+        for &slot in &slots {
+            let children: Vec<LayoutId> = (0..2).map(|_| tree.create(&px(8.0, 40.0))).collect();
+            tree.set_children(slot, &children);
+            bars.push(children);
+        }
+        tree.compute(root, 400.0, 300.0);
+        for (i, &slot) in slots.iter().enumerate() {
+            assert_eq!(at(&tree, slot), (25.0 * i as f32, 0.0, 25.0, 100.0), "slot {i}");
+            assert_eq!(at(&tree, bars[i][0]), (0.0, 60.0, 8.0, 40.0), "first bar of slot {i}");
+            assert_eq!(at(&tree, bars[i][1]), (10.0, 60.0, 8.0, 40.0), "second bar of slot {i}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_size_node_queued_inside_another_keeps_its_place_through_a_later_full_layout() {
+        let slot_style = |padding: f32| LayoutStyle {
+            direction: Direction::Row,
+            align: Align::End,
+            padding: Padding {
+                left: padding,
+                ..Padding::default()
+            },
+            ..px(25.0, 100.0)
+        };
+        let mut tree = LayoutTree::new();
+        let root = tree.create(&fill());
+        let label = tree.create(&LayoutStyle::default());
+        tree.set_intrinsic(label, Some((30.0, 10.0)));
+        // A fixed-size plot holding a row of fixed-size slots.
+        let plot = tree.create(&px(100.0, 100.0));
+        let slots_row = tree.create(&LayoutStyle {
+            direction: Direction::Row,
+            ..LayoutStyle::default()
+        });
+        let slots: Vec<LayoutId> = (0..4).map(|_| tree.create(&slot_style(4.0))).collect();
+        for &slot in &slots {
+            let bar = tree.create(&px(17.0, 40.0));
+            tree.set_children(slot, &[bar]);
+        }
+        tree.set_children(slots_row, &slots);
+        tree.set_children(plot, &[slots_row]);
+        tree.set_children(root, &[label, plot]);
+        tree.compute(root, 400.0, 300.0);
+
+        // Each slot is restyled, which queues the plot above it, and gets new
+        // children, which queues the slot itself.
+        for &slot in &slots {
+            tree.set_style(slot, &slot_style(3.0));
+            let bars = [tree.create(&px(8.0, 30.0)), tree.create(&px(8.0, 40.0))];
+            tree.set_children(slot, &bars);
+        }
+        tree.compute(root, 400.0, 300.0);
+        // Then something outside any fixed-size node changes: a full layout.
+        tree.set_intrinsic(label, Some((45.0, 10.0)));
+        tree.compute(root, 400.0, 300.0);
+        for (i, &slot) in slots.iter().enumerate() {
+            assert_eq!(at(&tree, slot), (25.0 * i as f32, 0.0, 25.0, 100.0), "slot {i}");
+        }
     }
 }

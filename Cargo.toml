@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recalc", "crates/sheet-spec", "crates/dash-spec", "crates/harness", "crates/render", "crates/layout", "crates/core", "crates/platform", "apps/spreadsheet-iced", "apps/spreadsheet", "bench"]
+members = ["crates/recalc", "crates/sheet-spec", "crates/dash-spec", "crates/harness", "crates/render", "crates/layout", "crates/core", "crates/platform", "apps/spreadsheet-iced", "apps/spreadsheet", "apps/dashboard", "bench"]
 
 [workspace.package]
 edition = "2024"
@@ -14,6 +14,7 @@ dash-spec = { path = "crates/dash-spec" }
 harness = { path = "crates/harness" }
 spreadsheet-iced = { path = "apps/spreadsheet-iced" }
 spreadsheet = { path = "apps/spreadsheet" }
+dashboard = { path = "apps/dashboard" }
 render = { path = "crates/render" }
 layout = { path = "crates/layout" }
 baste-core = { path = "crates/core" }
