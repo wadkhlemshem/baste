@@ -1,0 +1,33 @@
+{
+  "commit": "00b988e",
+  "dirty": false,
+  "mode": "fine",
+  "machine": {
+    "cpu": "Apple M1 Max",
+    "os": "macos",
+    "arch": "aarch64",
+    "gpu": "Apple M1 Max (Metal)"
+  },
+  "utc": "20261202-155029",
+  "rows": 3000,
+  "runs": 5,
+  "filter": null,
+  "lifecycle": [
+    {
+      "grid": "virt",
+      "cells": 456,
+      "first_frame_ms": 7.004,
+      "teardown_ms": 0.153834,
+      "retained_bytes_per_cell": 3854.2960526315787,
+      "peak_bytes_per_cell": 4119.570175438596
+    },
+    {
+      "grid": "full",
+      "cells": 36000,
+      "first_frame_ms": 99.436375,
+      "teardown_ms": 21.511458,
+      "retained_bytes_per_cell": 5033.651111111111,
+      "peak_bytes_per_cell": 5047.623333333333
+    }
+  ]
+}
