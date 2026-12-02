@@ -92,7 +92,8 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M1: done.** Engine results of record in `coarse` mode at `ccd980b`.
   Accepted on: state parity with the Iced app on every workload, and CPU-only
   median within 2× of Iced's (measured range 0.07× to 1.54×).
-- **M2: built, awaiting acceptance.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Parity and the flatness bound are met; `coarse` is slower than M1 (see "M2 results").
+- **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
+- **M3: plan proposed, awaiting approval.**
 
 ## 7. Working rules for Claude Code
 
@@ -177,9 +178,13 @@ M2 results (commit `00b988e`, CPU-only p50 at 3,000 rows):
 
 - (1) is met, and the two modes draw identical pixels.
 - (2) is met: the build stage is 0.001 to 0.037 ms at every size.
-- (3) is not met: `coarse` is 1.07x to 1.46x M1 on most workloads and 2.38x on sort with every row built. Whether to accept that or optimise further is open with the user.
+- (3) is not met: `coarse` is 1.07x to 1.46x M1 on most workloads and 2.38x on sort with every row built. The user accepted M2 with this; profiling it is under "To do".
 - With every row built, `fine` takes 0.26x to 0.53x of `coarse`'s CPU time on small changes (hover 3.6 ms against 13.8 ms) and 1.04x to 1.05x on whole-screen changes (all-dependents edit, sheet switch). Virtualized, `fine` is 0.58x to 0.78x on small changes and equal on large ones.
 - In `fine` mode what remains of a hover with every row built is layout: 3.2 ms of 3.6 ms.
+
+To do:
+
+- **Profile `coarse`.** Its build stage with every row built is about 10 ms against M1's 5.2 ms, and 24 ms on sort. Nothing has been profiled; the suspects are creating a candidate element per cell (a boxed `deps` and an `Rc` closure each), signal reads, and, for sort, redoing every subscription when reads come in a new order. Find out where the time goes before changing anything.
 
 Findings recorded, not acted on:
 
@@ -187,7 +192,6 @@ Findings recorded, not acted on:
 - `coarse` sort with every row built spends 24 ms in build: a reordered list reads its signals in a new order, so every subscription is redone.
 - `fine` teardown of the full grid takes 21.5 ms against `coarse`'s 8.3 ms, and it retains 5.0 kB per cell against 4.8 kB. M5 covers creation and teardown.
 - `fine` hover build time with every row built grows from 0.001 ms at 300 rows to 0.003 ms at 3,000 and stays there at 10,000.
-
 - Resize with every row built: engine 1.54× Iced's CPU time (layout). M3 covers incremental layout.
 - Retained memory per cell with every row built: engine 4.4 kB, Iced 2.4 kB.
 - The engine's GPU wait is about 0.1 ms longer than Iced's on light frames; cause unknown.
