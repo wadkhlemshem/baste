@@ -21,7 +21,11 @@ pub(crate) fn parse(sheet: &Sheet, text: &str) -> Result<Input, String> {
             _ => Err(format!("not a number: {text}")),
         };
     };
-    let mut p = Parser { sheet, src: formula.as_bytes(), pos: 0 };
+    let mut p = Parser {
+        sheet,
+        src: formula.as_bytes(),
+        pos: 0,
+    };
     let expr = p.expr()?;
     p.skip_space();
     if p.pos != p.src.len() {
@@ -55,7 +59,11 @@ impl Parser<'_> {
     }
 
     fn expect(&mut self, byte: u8) -> Result<(), String> {
-        if self.eat(byte) { Ok(()) } else { Err(format!("expected '{}'", byte as char)) }
+        if self.eat(byte) {
+            Ok(())
+        } else {
+            Err(format!("expected '{}'", byte as char))
+        }
     }
 
     fn take_while(&mut self, pred: impl Fn(&u8) -> bool) -> &str {
@@ -107,7 +115,10 @@ impl Parser<'_> {
             }
             Some(c) if c.is_ascii_digit() || c == b'.' => {
                 let digits = self.take_while(|c| c.is_ascii_digit() || *c == b'.');
-                digits.parse().map(Expr::Num).map_err(|_| format!("bad number: {digits}"))
+                digits
+                    .parse()
+                    .map(Expr::Num)
+                    .map_err(|_| format!("bad number: {digits}"))
             }
             Some(c) if c.is_ascii_alphabetic() => {
                 let start = self.pos;
@@ -126,7 +137,10 @@ impl Parser<'_> {
                 }
                 self.pos = start;
                 let (row, col) = self.reference()?;
-                Ok(Expr::Ref(CellId { row: self.sheet.rows()[row], col }))
+                Ok(Expr::Ref(CellId {
+                    row: self.sheet.rows()[row],
+                    col,
+                }))
             }
             _ => Err("expected a number, a cell or '('".into()),
         }
@@ -142,7 +156,10 @@ impl Parser<'_> {
         if letters.is_empty() || digits.is_empty() || letters.len() > 3 {
             return Err(format!("bad cell reference: {name}"));
         }
-        let col = letters.bytes().fold(0usize, |acc, b| acc * 26 + (b - b'A') as usize + 1) - 1;
+        let col = letters
+            .bytes()
+            .fold(0usize, |acc, b| acc * 26 + (b - b'A') as usize + 1)
+            - 1;
         let row = digits.parse::<usize>().ok().and_then(|r| r.checked_sub(1));
         match row {
             Some(row) if row < self.sheet.rows().len() && col < self.sheet.cols() as usize => Ok((row, col as u16)),

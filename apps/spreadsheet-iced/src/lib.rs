@@ -16,7 +16,7 @@ use iced::{Border, Color, Element, Fill, Theme, mouse};
 use recalc::{CellId, Input, Sheet, generate};
 use sheet_spec::{
     BUTTON_W, Button, COL_W, COLS, Config, Feed, HEADER_H, ROW_H, ROWS_PER_SCROLL_LINE, TEXT_SIZE, TOOLBAR_H,
-    WINDOW_HEIGHT, column_name, visible_rows,
+    WINDOW_HEIGHT, column_name, inserted_value, visible_rows,
 };
 
 pub use driver::IcedDriver;
@@ -60,9 +60,18 @@ struct SheetState {
 impl SheetState {
     fn new(config: &Config, seed: u64) -> Self {
         let sheet = generate(config.rows, COLS, config.fanout, seed).sheet;
-        let mut state = SheetState { sheet, text: Vec::new(), top: 0, sort: None };
-        let all: Vec<CellId> =
-            state.sheet.rows().iter().flat_map(|&row| (0..COLS).map(move |col| CellId { row, col })).collect();
+        let mut state = SheetState {
+            sheet,
+            text: Vec::new(),
+            top: 0,
+            sort: None,
+        };
+        let all: Vec<CellId> = state
+            .sheet
+            .rows()
+            .iter()
+            .flat_map(|&row| (0..COLS).map(move |col| CellId { row, col }))
+            .collect();
         state.refresh(&all);
         state
     }
@@ -99,7 +108,10 @@ pub struct App {
 impl App {
     pub fn new(config: Config) -> Self {
         App {
-            sheets: [SheetState::new(&config, config.seed), SheetState::new(&config, config.seed + 1)],
+            sheets: [
+                SheetState::new(&config, config.seed),
+                SheetState::new(&config, config.seed + 1),
+            ],
             active: 0,
             hovered: None,
             editing: None,
@@ -129,7 +141,11 @@ impl App {
     /// The hovered cell as (display row, column).
     pub fn hovered(&self) -> Option<(usize, u16)> {
         let id = self.hovered?;
-        let row = self.sheets[self.active].sheet.rows().iter().position(|&r| r == id.row)?;
+        let row = self.sheets[self.active]
+            .sheet
+            .rows()
+            .iter()
+            .position(|&r| r == id.row)?;
         Some((row, id.col))
     }
 
@@ -141,7 +157,10 @@ impl App {
     /// Display text of the cell at a display row of the active sheet.
     pub fn cell_text(&self, display_row: usize, col: u16) -> &str {
         let state = &self.sheets[self.active];
-        state.text(CellId { row: state.sheet.rows()[display_row], col })
+        state.text(CellId {
+            row: state.sheet.rows()[display_row],
+            col,
+        })
     }
 
     /// Cells `view` currently builds.
@@ -188,7 +207,14 @@ impl App {
                 state.sort = Some((col, descending));
             }
             Msg::Button(Button::InsertRow) => {
-                state.sheet.insert_row(0);
+                let row = state.sheet.insert_row(0);
+                for col in 0..COLS {
+                    let id = CellId { row, col };
+                    let value = inserted_value(row.index(), col);
+                    if let Ok(changed) = state.sheet.set(id, Input::Num(value)) {
+                        state.refresh(&changed);
+                    }
+                }
             }
             Msg::Button(Button::DeleteRow) => {
                 if let Some(&row) = state.sheet.rows().first() {
@@ -204,7 +230,11 @@ impl App {
                 self.editing = None;
             }
             Msg::Scrolled(lines) => {
-                let max = state.sheet.rows().len().saturating_sub(visible_rows(self.window_height));
+                let max = state
+                    .sheet
+                    .rows()
+                    .len()
+                    .saturating_sub(visible_rows(self.window_height));
                 let target = state.top as f32 + lines * ROWS_PER_SCROLL_LINE as f32;
                 state.top = (target.max(0.0) as usize).min(max);
             }
@@ -212,7 +242,9 @@ impl App {
             Msg::Tick(now) => {
                 let Some(feed) = &mut self.feed else { return };
                 for edit in feed.due(now) {
-                    let Some(&row) = state.sheet.rows().get(edit.row) else { continue };
+                    let Some(&row) = state.sheet.rows().get(edit.row) else {
+                        continue;
+                    };
                     if let Ok(changed) = state.sheet.set(CellId { row, col: edit.col }, Input::Num(edit.value)) {
                         state.refresh(&changed);
                     }
@@ -223,7 +255,11 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Msg> {
         let toolbar = row(Button::ALL.map(|b| {
-            button(text(b.label()).size(TEXT_SIZE)).width(BUTTON_W).height(TOOLBAR_H).on_press(Msg::Button(b)).into()
+            button(text(b.label()).size(TEXT_SIZE))
+                .width(BUTTON_W)
+                .height(TOOLBAR_H)
+                .on_press(Msg::Button(b))
+                .into()
         }));
 
         let header = row((0..COLS).map(|col| {
@@ -251,7 +287,10 @@ impl App {
                     .height(ROW_H)
                     .padding([0, 4])
                     .style(move |_| cell_style(background));
-                mouse_area(cell).on_enter(Msg::Hover(id)).on_press(Msg::Press(id)).into()
+                mouse_area(cell)
+                    .on_enter(Msg::Hover(id))
+                    .on_press(Msg::Press(id))
+                    .into()
             });
             (row_id, row(cells).into())
         });
@@ -283,7 +322,11 @@ impl App {
 fn cell_style(background: Option<Color>) -> container::Style {
     container::Style {
         background: background.map(Into::into),
-        border: Border { color: Color::from_rgb8(0xDD, 0xDD, 0xDD), width: 1.0, ..Border::default() },
+        border: Border {
+            color: Color::from_rgb8(0xDD, 0xDD, 0xDD),
+            width: 1.0,
+            ..Border::default()
+        },
         ..container::Style::default()
     }
 }

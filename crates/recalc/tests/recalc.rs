@@ -3,7 +3,10 @@ use std::collections::{HashMap, HashSet};
 use recalc::{CellId, EditError, Expr, Fanout, Input, Op, Rng, Sheet, Value, generate};
 
 fn cell(sheet: &Sheet, row: usize, col: u16) -> CellId {
-    CellId { row: sheet.rows()[row], col }
+    CellId {
+        row: sheet.rows()[row],
+        col,
+    }
 }
 
 fn set(sheet: &mut Sheet, row: usize, col: u16, text: &str) -> HashSet<CellId> {
@@ -151,8 +154,11 @@ fn sorting_reorders_rows_without_changing_values() {
         set(&mut s, i, 0, v);
         set(&mut s, i, 1, &format!("=A{}*10", i + 1));
     }
-    let before: HashMap<CellId, Value> =
-        s.rows().iter().map(|&row| (CellId { row, col: 1 }, s.value(CellId { row, col: 1 }))).collect();
+    let before: HashMap<CellId, Value> = s
+        .rows()
+        .iter()
+        .map(|&row| (CellId { row, col: 1 }, s.value(CellId { row, col: 1 })))
+        .collect();
     s.sort_by(0, false);
     let order: Vec<Value> = (0..4).map(|i| s.value(cell(&s, i, 0))).collect();
     assert_eq!(order, [Value::Num(1.0), Value::Num(2.0), Value::Num(3.0), Value::Empty]);
@@ -161,7 +167,11 @@ fn sorting_reorders_rows_without_changing_values() {
     }
     s.sort_by(0, true);
     assert_eq!(num(&s, 0, 0), 3.0);
-    assert_eq!(s.value(cell(&s, 3, 0)), Value::Empty, "empty cells sort last either way");
+    assert_eq!(
+        s.value(cell(&s, 3, 0)),
+        Value::Empty,
+        "empty cells sort last either way"
+    );
 }
 
 // ---- Incremental recalc must agree with recomputing everything from scratch.
@@ -225,8 +235,11 @@ fn random_edits_match_a_full_recompute() {
         let mut rng = Rng::new(seed);
         let (rows, cols) = (8, 4u16);
         let mut s = Sheet::new(rows, cols);
-        let mut ids: Vec<CellId> =
-            s.rows().iter().flat_map(|&row| (0..cols).map(move |col| CellId { row, col })).collect();
+        let mut ids: Vec<CellId> = s
+            .rows()
+            .iter()
+            .flat_map(|&row| (0..cols).map(move |col| CellId { row, col }))
+            .collect();
         for step in 0..300 {
             let before = snapshot(&s, &ids);
             let pick = |rng: &mut Rng, s: &Sheet| CellId {
@@ -264,11 +277,21 @@ fn random_edits_match_a_full_recompute() {
             let live: Vec<CellId> = ids.iter().copied().filter(|id| s.input(*id).is_some()).collect();
             let mut memo = HashMap::new();
             for &id in &live {
-                assert_eq!(s.value(id), oracle(&s, id, &mut memo), "seed {seed} step {step} cell {id:?}");
+                assert_eq!(
+                    s.value(id),
+                    oracle(&s, id, &mut memo),
+                    "seed {seed} step {step} cell {id:?}"
+                );
             }
-            let differs: HashSet<CellId> =
-                live.iter().copied().filter(|id| before.get(id).is_some_and(|old| *old != s.value(*id))).collect();
-            assert_eq!(reported, differs, "seed {seed} step {step}: reported set != cells that differ");
+            let differs: HashSet<CellId> = live
+                .iter()
+                .copied()
+                .filter(|id| before.get(id).is_some_and(|old| *old != s.value(*id)))
+                .collect();
+            assert_eq!(
+                reported, differs,
+                "seed {seed} step {step}: reported set != cells that differ"
+            );
         }
     }
 }
@@ -301,7 +324,12 @@ fn generated_sheets_have_the_requested_fan_out() {
 fn generation_is_deterministic_per_seed() {
     let values = |seed| {
         let g = generate(50, 6, Fanout::Count(20), seed);
-        g.sheet.rows().iter().flat_map(|&row| (0..6).map(move |col| CellId { row, col })).map(|id| g.sheet.value(id)).collect::<Vec<_>>()
+        g.sheet
+            .rows()
+            .iter()
+            .flat_map(|&row| (0..6).map(move |col| CellId { row, col }))
+            .map(|id| g.sheet.value(id))
+            .collect::<Vec<_>>()
     };
     assert_eq!(values(7), values(7));
     assert_ne!(values(7), values(8));

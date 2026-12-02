@@ -65,7 +65,13 @@ mod tests {
     }
 
     fn sample(total_ms: u64, measured: bool) -> Sample {
-        Sample { frame: 0, at: Duration::ZERO, measured, stages: [ms(total_ms); STAGES.len()], total: ms(total_ms) }
+        Sample {
+            frame: 0,
+            at: Duration::ZERO,
+            measured,
+            stages: [ms(total_ms); STAGES.len()],
+            total: ms(total_ms),
+        }
     }
 
     #[test]

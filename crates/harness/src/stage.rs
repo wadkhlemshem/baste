@@ -25,8 +25,15 @@ pub enum Stage {
     GpuComplete,
 }
 
-pub const STAGES: [Stage; 7] =
-    [Stage::Input, Stage::State, Stage::Build, Stage::Layout, Stage::Paint, Stage::GpuSubmit, Stage::GpuComplete];
+pub const STAGES: [Stage; 7] = [
+    Stage::Input,
+    Stage::State,
+    Stage::Build,
+    Stage::Layout,
+    Stage::Paint,
+    Stage::GpuSubmit,
+    Stage::GpuComplete,
+];
 
 impl Stage {
     pub fn name(self) -> &'static str {

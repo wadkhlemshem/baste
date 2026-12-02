@@ -178,7 +178,11 @@ impl Sheet {
         let id = RowId(self.alive.len() as u32);
         self.alive.push(true);
         for _ in 0..self.cols {
-            self.cells.push(Cell { input: Input::Empty, value: Value::Empty, dependents: Vec::new() });
+            self.cells.push(Cell {
+                input: Input::Empty,
+                value: Value::Empty,
+                dependents: Vec::new(),
+            });
         }
         self.visited.resize(self.cells.len(), 0);
         self.dirty.resize(self.cells.len(), 0);
@@ -231,7 +235,10 @@ impl Sheet {
 
     fn id(&self, idx: u32) -> CellId {
         let cols = self.cols as u32;
-        CellId { row: RowId(idx / cols), col: (idx % cols) as u16 }
+        CellId {
+            row: RowId(idx / cols),
+            col: (idx % cols) as u16,
+        }
     }
 
     /// Distinct cells an input reads.

@@ -32,7 +32,7 @@ pub const ROWS_PER_SCROLL_LINE: usize = 3;
 /// Toolbar buttons, left to right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
-    /// Inserts an empty row at the top of the sheet.
+    /// Inserts a row at the top of the sheet, filled by [`inserted_value`].
     InsertRow,
     /// Deletes the top row of the sheet.
     DeleteRow,
@@ -65,12 +65,22 @@ pub fn header_center(col: u16) -> (f32, f32) {
 
 /// Centre of the cell in the `screen_row`-th row currently shown.
 pub fn cell_center(screen_row: usize, col: u16) -> (f32, f32) {
-    ((col as f32 + 0.5) * COL_W, TOOLBAR_H + HEADER_H + (screen_row as f32 + 0.5) * ROW_H)
+    (
+        (col as f32 + 0.5) * COL_W,
+        TOOLBAR_H + HEADER_H + (screen_row as f32 + 0.5) * ROW_H,
+    )
 }
 
 /// Rows that fit, fully or partly, in a window of the given height.
 pub fn visible_rows(window_height: f32) -> usize {
     ((window_height - TOOLBAR_H - HEADER_H) / ROW_H).ceil().max(0.0) as usize
+}
+
+/// The number an inserted row holds in column `col`, where `nth` counts the
+/// rows the sheet has ever had. Inserted rows carry values so that inserting
+/// many of them never leaves the screen full of empty cells.
+pub fn inserted_value(nth: usize, col: u16) -> f64 {
+    ((nth * 7 + col as usize * 13) % 1000) as f64
 }
 
 pub fn column_name(col: u16) -> String {
@@ -113,7 +123,11 @@ pub struct Feed {
 
 impl Feed {
     pub fn new(per_sec: u32, seed: u64) -> Self {
-        Feed { per_sec, emitted: 0, rng: Rng::new(seed) }
+        Feed {
+            per_sec,
+            emitted: 0,
+            rng: Rng::new(seed),
+        }
     }
 
     /// The writes that have come due by virtual time `now` since the last call.
@@ -149,7 +163,11 @@ mod tests {
         assert_eq!(a.due(Duration::from_millis(500)).len(), 0);
         assert_eq!(a.due(Duration::from_secs(1)).len(), 50);
         assert_eq!(b.due(Duration::from_millis(500)), first);
-        assert!(first.iter().all(|e| e.row < FEED_ROWS && e.col < COLS && (e.row, e.col) != (0, 0)));
+        assert!(
+            first
+                .iter()
+                .all(|e| e.row < FEED_ROWS && e.col < COLS && (e.row, e.col) != (0, 0))
+        );
     }
 
     #[test]

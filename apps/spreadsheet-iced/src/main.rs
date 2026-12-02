@@ -7,7 +7,9 @@ use sheet_spec::{Config, Fanout, WINDOW_HEIGHT, WINDOW_WIDTH};
 use spreadsheet_iced::{App, KeyInput, Msg};
 
 fn key(event: keyboard::Event) -> Option<Msg> {
-    let keyboard::Event::KeyPressed { key, text, .. } = event else { return None };
+    let keyboard::Event::KeyPressed { key, text, .. } = event else {
+        return None;
+    };
     let input = match key {
         Key::Named(Named::Enter) => KeyInput::Enter,
         Key::Named(Named::Escape) => KeyInput::Escape,
@@ -26,7 +28,13 @@ fn subscription(_: &App) -> Subscription<Msg> {
 
 fn main() -> iced::Result {
     let virtualized = !std::env::args().any(|arg| arg == "--unvirtualized");
-    let config = Config { rows: 3000, virtualized, fanout: Fanout::Count(1000), seed: 1, feed_per_sec: 0 };
+    let config = Config {
+        rows: 3000,
+        virtualized,
+        fanout: Fanout::Count(1000),
+        seed: 1,
+        feed_per_sec: 0,
+    };
     iced::application(move || App::new(config), App::update, App::view)
         .title("Spreadsheet (Iced)")
         .theme(App::theme)

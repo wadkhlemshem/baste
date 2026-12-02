@@ -52,7 +52,11 @@ fn target(device: &wgpu::Device, format: wgpu::TextureFormat, size: Size<u32>) -
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("off-screen frame"),
-            size: wgpu::Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -77,7 +81,10 @@ fn wait_for_gpu(device: &wgpu::Device, submission: wgpu::SubmissionIndex) {
         }
         if start.elapsed() > Duration::from_secs(1) {
             // Something is stuck; stop burning a core and let wgpu wait.
-            let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None });
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            });
             return;
         }
         std::hint::spin_loop();
@@ -98,8 +105,11 @@ impl IcedDriver {
         let info = adapter.get_info();
 
         // The same choice Iced's own compositor makes.
-        let format =
-            if color::GAMMA_CORRECTION { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+        let format = if color::GAMMA_CORRECTION {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
         let engine = Engine::new(&adapter, device.clone(), queue, format, None, Shell::headless());
         let renderer = Renderer::new(engine, Font::DEFAULT, Pixels(16.0));
         let size = Size::new(WINDOW_WIDTH, WINDOW_HEIGHT);
@@ -137,15 +147,29 @@ impl IcedDriver {
 
     /// RGBA pixels of the last frame drawn. Only meaningful after a run.
     pub fn screenshot(&mut self) -> Vec<u8> {
-        self.renderer.screenshot(&self.viewport, self.theme.palette().background)
+        self.renderer
+            .screenshot(&self.viewport, self.theme.palette().background)
     }
 }
 
 impl Driver for IcedDriver {
     fn run(&mut self, script: &Script, recorder: &mut Recorder) {
-        let IcedDriver { app, device, format, renderer, target: frame_target, viewport, cache, cursor, epoch, theme, .. } =
-            self;
-        let style = renderer::Style { text_color: theme.palette().text };
+        let IcedDriver {
+            app,
+            device,
+            format,
+            renderer,
+            target: frame_target,
+            viewport,
+            cache,
+            cursor,
+            epoch,
+            theme,
+            ..
+        } = self;
+        let style = renderer::Style {
+            text_color: theme.palette().text,
+        };
         let background = theme.palette().background;
         let mut clipboard = clipboard::Null;
 

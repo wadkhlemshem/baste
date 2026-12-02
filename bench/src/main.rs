@@ -96,7 +96,10 @@ struct Meta {
 
 fn command(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn cpu_name() -> String {
@@ -110,7 +113,16 @@ fn cpu_name() -> String {
 }
 
 fn slug(text: &str) -> String {
-    let lowered: String = text.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
+    let lowered: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
     lowered.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
@@ -128,7 +140,12 @@ fn utc_stamp(since_epoch: Duration) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + (month <= 2) as i64;
     let rem = secs % 86_400;
-    format!("{year:04}{month:02}{day:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 fn ms(d: Duration) -> f64 {
@@ -185,9 +202,8 @@ fn main() -> std::io::Result<()> {
 
     let mut gpu = String::new();
     let mut frames_csv = format!("{}\n", harness::CSV_HEADER);
-    let mut summary_csv = String::from(
-        "workload,frames,p50_ms,p95_ms,p99_ms,max_ms,missed_60hz,missed_144hz,run_p50_spread_pct",
-    );
+    let mut summary_csv =
+        String::from("workload,frames,p50_ms,p95_ms,p99_ms,max_ms,missed_60hz,missed_144hz,run_p50_spread_pct");
     for stage in STAGES {
         let _ = write!(summary_csv, ",{}_p50_ms", stage.name());
     }
@@ -206,7 +222,11 @@ fn main() -> std::io::Result<()> {
             driver.run(&workload.script, &mut recorder);
             gpu = driver.gpu().to_owned();
             frames_csv.push_str(&harness::csv_rows(&workload.name, run, &recorder.samples));
-            run_p50s.push(Summary::of(&recorder.samples).expect("every workload has counted frames").p50);
+            run_p50s.push(
+                Summary::of(&recorder.samples)
+                    .expect("every workload has counted frames")
+                    .p50,
+            );
             all.extend(recorder.samples);
         }
         let s = Summary::of(&all).expect("every workload has counted frames");
@@ -215,12 +235,27 @@ fn main() -> std::io::Result<()> {
         let spread = (ms(run_p50s[run_p50s.len() - 1]) - ms(run_p50s[0])) / ms(percentile(&run_p50s, 50.0)) * 100.0;
         println!(
             "{:<26} {:>6} {:>9.3} {:>9.3} {:>9.3} {:>7} {:>7} {:>8.1}",
-            workload.name, s.frames, ms(s.p50), ms(s.p95), ms(s.p99), s.missed_60hz, s.missed_144hz, spread
+            workload.name,
+            s.frames,
+            ms(s.p50),
+            ms(s.p95),
+            ms(s.p99),
+            s.missed_60hz,
+            s.missed_144hz,
+            spread
         );
         let _ = write!(
             summary_csv,
             "{},{},{:.4},{:.4},{:.4},{:.4},{},{},{:.2}",
-            workload.name, s.frames, ms(s.p50), ms(s.p95), ms(s.p99), ms(s.max), s.missed_60hz, s.missed_144hz, spread
+            workload.name,
+            s.frames,
+            ms(s.p50),
+            ms(s.p95),
+            ms(s.p99),
+            ms(s.max),
+            s.missed_60hz,
+            s.missed_144hz,
+            spread
         );
         for stage in s.stage_p50 {
             let _ = write!(summary_csv, ",{:.4}", ms(stage));
@@ -228,7 +263,10 @@ fn main() -> std::io::Result<()> {
         summary_csv.push('\n');
     }
 
-    let lifecycle: Vec<Lifecycle> = grids.iter().map(|&virtualized| lifecycle(args.rows, virtualized)).collect();
+    let lifecycle: Vec<Lifecycle> = grids
+        .iter()
+        .map(|&virtualized| lifecycle(args.rows, virtualized))
+        .collect();
     println!();
     for l in &lifecycle {
         println!(
@@ -251,7 +289,12 @@ fn main() -> std::io::Result<()> {
         commit,
         dirty,
         mode: MODE,
-        machine: Machine { cpu, os: std::env::consts::OS, arch: std::env::consts::ARCH, gpu },
+        machine: Machine {
+            cpu,
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            gpu,
+        },
         utc,
         rows: args.rows,
         runs: args.runs,
@@ -261,7 +304,10 @@ fn main() -> std::io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("frames.csv"), frames_csv)?;
     std::fs::write(dir.join("summary.csv"), summary_csv)?;
-    std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(&meta).expect("plain data serializes") + "\n")?;
+    std::fs::write(
+        dir.join("meta.json"),
+        serde_json::to_string_pretty(&meta).expect("plain data serializes") + "\n",
+    )?;
     println!("\nresults: {}", dir.display());
     Ok(())
 }
@@ -280,6 +326,9 @@ mod tests {
     #[test]
     fn slugs_are_safe_in_file_names() {
         assert_eq!(slug("Apple M1 Max"), "apple-m1-max");
-        assert_eq!(slug("13th Gen Intel(R) Core(TM) i9-13900K"), "13th-gen-intel-r-core-tm-i9-13900k");
+        assert_eq!(
+            slug("13th Gen Intel(R) Core(TM) i9-13900K"),
+            "13th-gen-intel-r-core-tm-i9-13900k"
+        );
     }
 }

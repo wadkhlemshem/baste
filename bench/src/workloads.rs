@@ -29,18 +29,36 @@ fn script() -> Script {
 }
 
 fn digits(script: &mut Script, n: usize) {
-    script.setup(n.to_string().chars().map(|c| Input::Key(Key::Char(c))).collect::<Vec<_>>());
+    script.setup(
+        n.to_string()
+            .chars()
+            .map(|c| Input::Key(Key::Char(c)))
+            .collect::<Vec<_>>(),
+    );
 }
 
 /// Every workload for one grid variant. Names are prefixed with `virt/` or
 /// `full/` (every row built).
 pub fn all(rows: usize, virtualized: bool) -> Vec<Workload> {
-    let base = Config { rows, virtualized, fanout: Fanout::Count(1000), seed: 1, feed_per_sec: 0 };
-    let plain = Config { fanout: Fanout::Count(0), ..base };
+    let base = Config {
+        rows,
+        virtualized,
+        fanout: Fanout::Count(1000),
+        seed: 1,
+        feed_per_sec: 0,
+    };
+    let plain = Config {
+        fanout: Fanout::Count(0),
+        ..base
+    };
     let mut out = Vec::new();
     let mut add = |name: &str, config: Config, script: Script| {
         let grid = if virtualized { "virt" } else { "full" };
-        out.push(Workload { name: format!("{grid}/{name}"), config, script });
+        out.push(Workload {
+            name: format!("{grid}/{name}"),
+            config,
+            script,
+        });
     };
 
     // Hover: a new cell under the cursor every frame.
@@ -53,9 +71,12 @@ pub fn all(rows: usize, virtualized: bool) -> Vec<Workload> {
 
     // Edit the source cell of a sheet with a known fan-out. Only the frame
     // that commits the edit counts.
-    for (label, fanout) in
-        [("0", Fanout::Count(0)), ("10", Fanout::Count(10)), ("1000", Fanout::Count(1000)), ("all", Fanout::All)]
-    {
+    for (label, fanout) in [
+        ("0", Fanout::Count(0)),
+        ("10", Fanout::Count(10)),
+        ("1000", Fanout::Count(1000)),
+        ("all", Fanout::All),
+    ] {
         let mut s = script();
         for i in 0..REPEATS {
             s.setup(click(cell_center(0, 0)));
@@ -78,7 +99,14 @@ pub fn all(rows: usize, virtualized: bool) -> Vec<Workload> {
     for _ in 0..180 {
         s.frame([]);
     }
-    add("feed_100_per_sec", Config { feed_per_sec: 100, ..plain }, s);
+    add(
+        "feed_100_per_sec",
+        Config {
+            feed_per_sec: 100,
+            ..plain
+        },
+        s,
+    );
 
     // Sort by a column, alternating direction.
     let mut s = script();
@@ -118,7 +146,10 @@ pub fn all(rows: usize, virtualized: bool) -> Vec<Workload> {
     // Drag-resize: shrink the window for 30 frames, then grow it back.
     let mut s = script();
     for i in (1..=30).chain((0..30).rev()) {
-        s.frame([Input::Resize { width: WINDOW_WIDTH - 8 * i, height: WINDOW_HEIGHT - 4 * i }]);
+        s.frame([Input::Resize {
+            width: WINDOW_WIDTH - 8 * i,
+            height: WINDOW_HEIGHT - 4 * i,
+        }]);
     }
     add("resize", base, s);
 
@@ -138,7 +169,11 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), workloads.len());
         for w in &workloads {
-            assert!(w.script.frames.iter().filter(|f| f.measured).count() >= 20, "{}", w.name);
+            assert!(
+                w.script.frames.iter().filter(|f| f.measured).count() >= 20,
+                "{}",
+                w.name
+            );
             assert!(!w.script.frames[0].measured, "{} starts with warm-up", w.name);
             assert!(!w.name.contains(','), "names go into CSV unquoted");
         }

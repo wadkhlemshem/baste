@@ -18,18 +18,26 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 pub use stage::{STAGES, Stage, StageLayer};
-pub use stats::{BUDGET_144HZ, BUDGET_60HZ, Summary, percentile};
+pub use stats::{BUDGET_60HZ, BUDGET_144HZ, Summary, percentile};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {
-    CursorMoved { x: f32, y: f32 },
+    CursorMoved {
+        x: f32,
+        y: f32,
+    },
     /// Left button, at the last cursor position.
     MouseDown,
     MouseUp,
     /// Wheel scroll in lines; positive moves toward later content.
-    Scroll { lines: f32 },
+    Scroll {
+        lines: f32,
+    },
     Key(Key),
-    Resize { width: u32, height: u32 },
+    Resize {
+        width: u32,
+        height: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,14 +147,19 @@ impl Recorder {
     }
 }
 
-pub const CSV_HEADER: &str =
-    "workload,run,frame,virtual_ms,measured,input_ns,state_ns,build_ns,layout_ns,paint_ns,gpu_submit_ns,gpu_complete_ns,total_ns";
+pub const CSV_HEADER: &str = "workload,run,frame,virtual_ms,measured,input_ns,state_ns,build_ns,layout_ns,paint_ns,gpu_submit_ns,gpu_complete_ns,total_ns";
 
 /// CSV rows for one run of one workload, without the header.
 pub fn csv_rows(workload: &str, run: usize, samples: &[Sample]) -> String {
     let mut out = String::new();
     for s in samples {
-        let _ = write!(out, "{workload},{run},{},{:.3},{}", s.frame, s.at.as_secs_f64() * 1e3, s.measured as u8);
+        let _ = write!(
+            out,
+            "{workload},{run},{},{:.3},{}",
+            s.frame,
+            s.at.as_secs_f64() * 1e3,
+            s.measured as u8
+        );
         for stage in s.stages {
             let _ = write!(out, ",{}", stage.as_nanos());
         }

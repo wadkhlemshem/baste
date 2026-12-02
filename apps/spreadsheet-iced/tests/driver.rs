@@ -3,12 +3,18 @@
 use std::time::Duration;
 
 use harness::{Driver, Input, Key, Recorder, Script, Stage, StageLayer, click};
-use sheet_spec::{Button, COLS, Config, Fanout, cell_center, header_center, visible_rows};
+use sheet_spec::{Button, COLS, Config, Fanout, cell_center, header_center, inserted_value, visible_rows};
 use spreadsheet_iced::IcedDriver;
 use tracing_subscriber::layer::SubscriberExt;
 
 fn config(virtualized: bool) -> Config {
-    Config { rows: 200, virtualized, fanout: Fanout::Count(10), seed: 3, feed_per_sec: 0 }
+    Config {
+        rows: 200,
+        virtualized,
+        fanout: Fanout::Count(10),
+        seed: 3,
+        feed_per_sec: 0,
+    }
 }
 
 /// Plays `script` on a fresh driver with stage collection installed.
@@ -59,9 +65,17 @@ fn editing_the_source_cell_updates_its_dependents() {
     assert_eq!(app.cell_text(0, 0), "50");
     // The source was 1, and every dependent is the source plus constants.
     for col in 1..=10 {
-        assert_eq!(number(app.cell_text(0, col)), before[col as usize] + 49.0, "column {col}");
+        assert_eq!(
+            number(app.cell_text(0, col)),
+            before[col as usize] + 49.0,
+            "column {col}"
+        );
     }
-    assert_eq!(number(app.cell_text(0, 11)), before[11], "the 11th cell is not a dependent");
+    assert_eq!(
+        number(app.cell_text(0, 11)),
+        before[11],
+        "the 11th cell is not a dependent"
+    );
 }
 
 #[test]
@@ -81,7 +95,9 @@ fn typing_shows_in_the_edit_buffer_and_escape_cancels() {
 #[test]
 fn clicking_a_header_sorts_and_clicking_again_reverses() {
     let column = |driver: &IcedDriver| -> Vec<f64> {
-        (0..driver.app().row_count()).map(|row| number(driver.app().cell_text(row, 5))).collect()
+        (0..driver.app().row_count())
+            .map(|row| number(driver.app().cell_text(row, 5)))
+            .collect()
     };
     let mut script = Script::new();
     script.frame(click(header_center(5)));
@@ -92,7 +108,10 @@ fn clicking_a_header_sorts_and_clicking_again_reverses() {
 
     script.frame(click(header_center(5)));
     let (driver, _) = play(config(false), &script);
-    assert!(column(&driver).is_sorted_by(|a, b| a >= b), "descending after two clicks");
+    assert!(
+        column(&driver).is_sorted_by(|a, b| a >= b),
+        "descending after two clicks"
+    );
 }
 
 #[test]
@@ -102,13 +121,21 @@ fn toolbar_buttons_insert_delete_and_switch_sheets() {
     script.frame(click(Button::InsertRow.center()));
     let (driver, _) = play(config(true), &script);
     assert_eq!(driver.app().row_count(), 202);
-    assert_eq!(driver.app().cell_text(0, 3), "", "the new top row is empty");
+    // Rows 200 and 201 are the 201st and 202nd the sheet has had; the later one is on top.
+    assert_eq!(number(driver.app().cell_text(0, 3)), inserted_value(201, 3));
+    assert_eq!(number(driver.app().cell_text(1, 3)), inserted_value(200, 3));
 
     script.frame(click(Button::DeleteRow.center()));
     script.frame(click(Button::DeleteRow.center()));
     script.frame(click(Button::DeleteRow.center()));
     // With a fan-out of 20, dependents reach into the second row.
-    let (driver, _) = play(Config { fanout: Fanout::Count(20), ..config(true) }, &script);
+    let (driver, _) = play(
+        Config {
+            fanout: Fanout::Count(20),
+            ..config(true)
+        },
+        &script,
+    );
     assert_eq!(driver.app().row_count(), 199);
     // The original first row is gone. The 17th dependent, in what is now the
     // top row, read the source cell directly.
@@ -132,7 +159,10 @@ fn scrolling_and_resizing_move_the_virtual_window() {
     assert_eq!(driver.app().top_row(), 6);
     assert_eq!(driver.app().built_cells(), visible_rows(800.0) * COLS as usize);
 
-    script.frame([Input::Resize { width: 1000, height: 600 }]);
+    script.frame([Input::Resize {
+        width: 1000,
+        height: 600,
+    }]);
     script.frame([Input::Scroll { lines: -10.0 }]);
     let (driver, _) = play(config(true), &script);
     assert_eq!(driver.app().top_row(), 0);
@@ -144,15 +174,28 @@ fn scrolling_and_resizing_move_the_virtual_window() {
 
 #[test]
 fn the_live_feed_writes_cells_as_virtual_time_passes() {
-    let feeding = Config { fanout: Fanout::Count(0), feed_per_sec: 100, ..config(true) };
+    let feeding = Config {
+        fanout: Fanout::Count(0),
+        feed_per_sec: 100,
+        ..config(true)
+    };
     let mut script = Script::new();
     for _ in 0..61 {
         script.frame([]);
     }
     let text = |driver: &IcedDriver| -> Vec<String> {
-        (0..30).flat_map(|row| (0..COLS).map(move |col| (row, col))).map(|(r, c)| driver.app().cell_text(r, c).to_owned()).collect()
+        (0..30)
+            .flat_map(|row| (0..COLS).map(move |col| (row, col)))
+            .map(|(r, c)| driver.app().cell_text(r, c).to_owned())
+            .collect()
     };
-    let (still, _) = play(Config { feed_per_sec: 0, ..feeding }, &script);
+    let (still, _) = play(
+        Config {
+            feed_per_sec: 0,
+            ..feeding
+        },
+        &script,
+    );
     let (fed, _) = play(feeding, &script);
     let changed = text(&still).iter().zip(text(&fed)).filter(|(a, b)| *a != b).count();
     // 100 writes in one second, onto 359 cells: some collide or rewrite the same value.
@@ -166,9 +209,22 @@ fn a_frame_records_every_stage_it_went_through() {
     script.frame([Input::CursorMoved { x, y }]);
     script.frame([]);
     let (_, recorder) = play(config(true), &script);
-    let [hover, idle] = &recorder.samples[..] else { panic!("expected two samples") };
-    for stage in [Stage::Input, Stage::State, Stage::Build, Stage::Layout, Stage::Paint, Stage::GpuSubmit, Stage::GpuComplete] {
-        assert!(hover.stages[stage as usize] > Duration::ZERO, "{stage:?} missing from the hover frame");
+    let [hover, idle] = &recorder.samples[..] else {
+        panic!("expected two samples")
+    };
+    for stage in [
+        Stage::Input,
+        Stage::State,
+        Stage::Build,
+        Stage::Layout,
+        Stage::Paint,
+        Stage::GpuSubmit,
+        Stage::GpuComplete,
+    ] {
+        assert!(
+            hover.stages[stage as usize] > Duration::ZERO,
+            "{stage:?} missing from the hover frame"
+        );
     }
     assert!(hover.total >= hover.stages.iter().sum());
     // Nothing changed, so Iced does not rebuild; it still draws.
@@ -191,6 +247,14 @@ fn the_same_script_gives_the_same_pixels() {
     assert_eq!(shots[0].len(), 1280 * 800 * 4);
     assert!(shots[0] == shots[1], "two runs of one script rendered different pixels");
 
-    let (mut other, _) = play(config(true), &Script { frames: script.frames[..1].to_vec() });
-    assert!(other.screenshot() != shots[0], "a different script should render differently");
+    let (mut other, _) = play(
+        config(true),
+        &Script {
+            frames: script.frames[..1].to_vec(),
+        },
+    );
+    assert!(
+        other.screenshot() != shots[0],
+        "a different script should render differently"
+    );
 }

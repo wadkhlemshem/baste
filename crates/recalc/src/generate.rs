@@ -41,21 +41,38 @@ pub fn generate(rows: usize, cols: u16, fanout: Fanout, seed: u64) -> Generated 
     };
     let mut rng = Rng::new(seed);
     let mut sheet = Sheet::new(rows, cols);
-    let at = |sheet: &Sheet, i: usize| CellId { row: sheet.rows()[i / cols as usize], col: (i % cols as usize) as u16 };
+    let at = |sheet: &Sheet, i: usize| CellId {
+        row: sheet.rows()[i / cols as usize],
+        col: (i % cols as usize) as u16,
+    };
     let source = at(&sheet, 0);
     for i in 0..total {
         let input = if i == 0 {
             Input::Num(1.0)
         } else if i <= dependents {
-            let precedent = if (i - 1) % CHAIN == 0 { source } else { at(&sheet, i - 1) };
+            let precedent = if (i - 1) % CHAIN == 0 {
+                source
+            } else {
+                at(&sheet, i - 1)
+            };
             let offset = (1 + rng.below(9)) as f64;
-            Input::Formula(Expr::Bin(Op::Add, Box::new(Expr::Ref(precedent)), Box::new(Expr::Num(offset))))
+            Input::Formula(Expr::Bin(
+                Op::Add,
+                Box::new(Expr::Ref(precedent)),
+                Box::new(Expr::Num(offset)),
+            ))
         } else {
             Input::Num(rng.below(1000) as f64)
         };
-        sheet.set(at(&sheet, i), input).expect("generated formulas only read earlier cells");
+        sheet
+            .set(at(&sheet, i), input)
+            .expect("generated formulas only read earlier cells");
     }
-    Generated { sheet, source, dependents }
+    Generated {
+        sheet,
+        source,
+        dependents,
+    }
 }
 
 /// SplitMix64: a small seeded generator, so sheets and benchmark scripts are
