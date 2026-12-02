@@ -23,7 +23,7 @@ milestones and the decisions made so far.
 | M0: benchmark harness, recalc engine, spreadsheet on Iced as the reference | done |
 | M1: minimal engine, `coarse` mode (re-run everything and diff) | done |
 | M2: signals, scopes and `fine` mode (every boundary tracks its own reads) | done |
-| M3: incremental layout and paint | built, under review |
+| M3: incremental layout and paint | done |
 | M4: adaptive controller that splits and merges boundaries from measured cost | not started |
 | M5: cheap creation and teardown | not started |
 

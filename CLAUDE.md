@@ -93,7 +93,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
   Accepted on: state parity with the Iced app on every workload, and CPU-only
   median within 2× of Iced's (measured range 0.07× to 1.54×).
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
-- **M3: built, awaiting acceptance.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
+- **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 
 ## 7. Working rules for Claude Code
 
