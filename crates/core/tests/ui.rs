@@ -1,10 +1,10 @@
-use baste_core::{BuildStats, Color, El, Event, Ui, column, keyed_column, row, scroll, text};
+use baste_core::{BuildStats, Color, El, Event, Mode, Runtime, Ui, column, keyed_column, row, scroll, text};
 use render::{Scene, TextSystem};
 
 /// App state for these tests: a log of what handlers ran.
 type Log = Vec<String>;
 
-fn cell<'a>(label: &'a str) -> El<'a, Log> {
+fn cell(label: &str) -> El<Log> {
     let name = label.to_owned();
     row([text(label).size(12.0)])
         .width(100.0)
@@ -12,7 +12,7 @@ fn cell<'a>(label: &'a str) -> El<'a, Log> {
         .on_press(move |log: &mut Log| log.push(format!("press {name}")))
 }
 
-fn list<'a>(items: &'a [(u64, String)]) -> El<'a, Log> {
+fn list(items: &[(u64, String)]) -> El<Log> {
     keyed_column(items.iter().map(|(key, label)| (*key, cell(label))))
 }
 
@@ -22,6 +22,7 @@ fn items(keys: &[u64]) -> Vec<(u64, String)> {
 
 struct Fixture {
     ui: Ui<Log>,
+    rt: Runtime,
     text: TextSystem,
     log: Log,
 }
@@ -29,14 +30,15 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Fixture {
-            ui: Ui::new(400.0, 200.0),
+            ui: Ui::new(400.0, 200.0, Mode::Coarse),
+            rt: Runtime::new(),
             text: TextSystem::new(),
             log: Log::new(),
         }
     }
 
-    fn build(&mut self, el: El<'_, Log>) -> BuildStats {
-        let stats = self.ui.build(el, &mut self.text);
+    fn build(&mut self, el: El<Log>) -> BuildStats {
+        let stats = self.ui.build(el, &mut self.rt, &mut self.text);
         self.ui.layout();
         stats
     }
@@ -70,7 +72,8 @@ fn rebuilding_the_same_elements_keeps_every_node() {
         BuildStats {
             created: 7,
             removed: 0,
-            kept: 0
+            kept: 0,
+            scopes_run: 0
         }
     );
     assert_eq!(f.ui.len(), 7);
@@ -79,7 +82,8 @@ fn rebuilding_the_same_elements_keeps_every_node() {
         BuildStats {
             created: 0,
             removed: 0,
-            kept: 7
+            kept: 7,
+            scopes_run: 0
         }
     );
 }
@@ -95,7 +99,8 @@ fn unkeyed_children_are_matched_by_position() {
         BuildStats {
             created: 4,
             removed: 0,
-            kept: 5
+            kept: 5,
+            scopes_run: 0
         }
     );
     assert_eq!(
@@ -103,7 +108,8 @@ fn unkeyed_children_are_matched_by_position() {
         BuildStats {
             created: 0,
             removed: 6,
-            kept: 3
+            kept: 3,
+            scopes_run: 0
         }
     );
     f.click(50.0, 10.0);
@@ -120,7 +126,8 @@ fn keyed_children_keep_their_nodes_when_they_move() {
         BuildStats {
             created: 0,
             removed: 0,
-            kept: 7
+            kept: 7,
+            scopes_run: 0
         }
     );
     f.click(50.0, 10.0);
@@ -137,7 +144,8 @@ fn keyed_children_are_created_and_removed_one_at_a_time() {
         BuildStats {
             created: 2,
             removed: 0,
-            kept: 7
+            kept: 7,
+            scopes_run: 0
         }
     );
     assert_eq!(
@@ -145,7 +153,8 @@ fn keyed_children_are_created_and_removed_one_at_a_time() {
         BuildStats {
             created: 0,
             removed: 2,
-            kept: 7
+            kept: 7,
+            scopes_run: 0
         }
     );
     assert_eq!(f.ui.len(), 7);
@@ -163,7 +172,8 @@ fn an_element_of_another_kind_replaces_the_node() {
         BuildStats {
             created: 2,
             removed: 1,
-            kept: 2
+            kept: 2,
+            scopes_run: 0
         }
     );
 }

@@ -29,6 +29,10 @@ struct SheetState {
     top: usize,
     /// Column last sorted by, and whether descending.
     sort: Option<(u16, bool)>,
+    /// Cells whose text changed since [`Model::take_changed`] was last called.
+    /// Only recorded once [`Model::track_changes`] has been called.
+    changed: Vec<CellId>,
+    tracking: bool,
 }
 
 impl SheetState {
@@ -39,6 +43,8 @@ impl SheetState {
             text: Vec::new(),
             top: 0,
             sort: None,
+            changed: Vec::new(),
+            tracking: false,
         };
         let all: Vec<CellId> = state
             .sheet
@@ -61,6 +67,9 @@ impl SheetState {
                 self.text.resize(slot + 1, String::new());
             }
             self.text[slot] = self.sheet.value(id).to_string();
+        }
+        if self.tracking {
+            self.changed.extend_from_slice(changed);
         }
     }
 
@@ -161,6 +170,35 @@ impl Model {
     /// Display text of a cell of the active sheet.
     pub fn text(&self, id: CellId) -> &str {
         self.sheets[self.active].text(id)
+    }
+
+    /// Display text of a cell of either sheet.
+    pub fn sheet_text(&self, sheet: usize, id: CellId) -> &str {
+        self.sheets[sheet].text(id)
+    }
+
+    /// Starts recording which cells' text changes, for a UI layer that keeps
+    /// its own copy of cell text. Every existing cell is recorded as changed,
+    /// so the first [`Model::take_changed`] reports them all.
+    pub fn track_changes(&mut self) {
+        for state in &mut self.sheets {
+            state.tracking = true;
+            let rows = state.sheet.rows();
+            state.changed = rows
+                .iter()
+                .flat_map(|&row| (0..COLS).map(move |col| CellId { row, col }))
+                .collect();
+        }
+    }
+
+    /// The cells whose text changed since the last call, as (sheet, cell),
+    /// possibly with repeats. Empty unless [`Model::track_changes`] was called.
+    pub fn take_changed(&mut self) -> Vec<(usize, CellId)> {
+        let mut out = Vec::new();
+        for (index, sheet) in self.sheets.iter_mut().enumerate() {
+            out.extend(sheet.changed.drain(..).map(|id| (index, id)));
+        }
+        out
     }
 
     /// Display text of the cell at a display row of the active sheet.

@@ -6,10 +6,22 @@ use std::rc::Rc;
 use layout::{LayoutId, LayoutTree};
 use render::{Color, Rect, Scene, TextLayout, TextSystem};
 
-use crate::element::{El, Handler, Kind, ScrollHandler, Style};
+use crate::element::{Deps, El, Handler, Kind, ScopeView, ScrollHandler, Style};
+use crate::reactive::{Runtime, ScopeId};
 
 /// Pixels one wheel line scrolls a [`crate::scroll`] element. The same as Iced.
 const PIXELS_PER_LINE: f32 = 60.0;
+
+/// How candidate boundaries ([`crate::scope`]) are treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Every candidate is merged: there is one scope, the root, and any
+    /// change re-runs the whole view and diffs it.
+    Coarse,
+    /// Every candidate is split: each re-runs by itself when a signal it
+    /// read changes.
+    Fine,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct NodeId(u32);
@@ -17,7 +29,7 @@ struct NodeId(u32);
 enum NodeKind {
     Children,
     Text {
-        text: String,
+        text: Rc<str>,
         size: f32,
         color: Color,
         shaped: Rc<TextLayout>,
@@ -27,13 +39,22 @@ enum NodeKind {
     },
 }
 
+/// A split boundary, kept on the node its view produced.
+struct ScopeData<S> {
+    id: ScopeId,
+    deps: Box<dyn Deps>,
+    view: ScopeView<S>,
+}
+
 struct Node<S> {
     kind: NodeKind,
+    parent: Option<NodeId>,
     /// Set for children of a keyed element.
     key: Option<u64>,
     style: Style,
     children: Vec<NodeId>,
     layout: LayoutId,
+    scope: Option<ScopeData<S>>,
     on_press: Option<Handler<S>>,
     on_enter: Option<Handler<S>>,
     on_scroll: Option<ScrollHandler<S>>,
@@ -64,20 +85,37 @@ impl<S> Action<S> {
     }
 }
 
-/// What one [`Ui::build`] did to the retained tree, in nodes.
+/// What one [`Ui::update`] did to the retained tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BuildStats {
+    /// Nodes created.
     pub created: usize,
+    /// Nodes removed.
     pub removed: usize,
     /// Nodes that already existed and were patched in place.
     pub kept: usize,
+    /// Scopes whose view ran, the root included.
+    pub scopes_run: usize,
+}
+
+type RootView<S> = Rc<dyn Fn(&mut Runtime) -> El<S>>;
+
+/// What building needs besides the tree itself.
+struct Cx<'a> {
+    rt: &'a mut Runtime,
+    text: &'a mut TextSystem,
 }
 
 /// The retained UI tree for an app whose state is `S`.
 pub struct Ui<S> {
+    mode: Mode,
     nodes: Vec<Option<Node<S>>>,
     free: Vec<u32>,
     root: Option<NodeId>,
+    root_view: Option<RootView<S>>,
+    root_scope: Option<ScopeId>,
+    /// The node each split scope lives on.
+    scope_nodes: HashMap<ScopeId, NodeId>,
     layout: LayoutTree,
     width: f32,
     height: f32,
@@ -91,11 +129,15 @@ pub struct Ui<S> {
 }
 
 impl<S: 'static> Ui<S> {
-    pub fn new(width: f32, height: f32) -> Self {
+    pub fn new(width: f32, height: f32, mode: Mode) -> Self {
         Ui {
+            mode,
             nodes: Vec::new(),
             free: Vec::new(),
             root: None,
+            root_view: None,
+            root_scope: None,
+            scope_nodes: HashMap::new(),
             layout: LayoutTree::new(),
             width,
             height,
@@ -104,6 +146,10 @@ impl<S: 'static> Ui<S> {
             hover_stale: false,
             stats: BuildStats::default(),
         }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
     pub fn resize(&mut self, width: f32, height: f32) {
@@ -120,6 +166,11 @@ impl<S: 'static> Ui<S> {
         self.len() == 0
     }
 
+    /// Number of split scopes, the root not included.
+    pub fn scopes(&self) -> usize {
+        self.scope_nodes.len()
+    }
+
     fn node(&self, id: NodeId) -> &Node<S> {
         self.nodes[id.0 as usize].as_ref().expect("node is alive")
     }
@@ -130,46 +181,140 @@ impl<S: 'static> Ui<S> {
 
     // ---- Build: patch the retained tree to match new elements.
 
-    /// Makes the retained tree match `root`, reusing existing nodes where the
-    /// new elements line up with them. The root always fills the window.
-    pub fn build(&mut self, root: El<'_, S>, text: &mut TextSystem) -> BuildStats {
-        let root = root.fill();
+    /// Sets the function that describes the whole screen. It runs as the
+    /// root scope: on the first [`Ui::update`], and again whenever a signal
+    /// it read has changed.
+    pub fn mount(&mut self, rt: &mut Runtime, view: impl Fn(&mut Runtime) -> El<S> + 'static) {
+        self.root_view = Some(Rc::new(view));
+        if self.root_scope.is_none() {
+            self.root_scope = Some(rt.create_scope());
+        }
+    }
+
+    /// Removes every node and split scope. The next [`Ui::update`] builds
+    /// the tree again from the root view.
+    pub fn clear(&mut self, rt: &mut Runtime) {
+        if let Some(root) = self.root.take() {
+            self.destroy(root, rt);
+        }
+    }
+
+    /// Brings the retained tree up to date with the signals: runs the root
+    /// view if it has never run, then every scope that is dirty.
+    pub fn update(&mut self, rt: &mut Runtime, text: &mut TextSystem) -> BuildStats {
         self.stats = BuildStats::default();
-        self.root = Some(match self.root {
-            Some(old) => self.update(old, root, None, text),
-            None => self.create(root, None, text),
-        });
+        let (Some(view), Some(root_scope)) = (self.root_view.clone(), self.root_scope) else {
+            return self.stats;
+        };
+        let dirty = rt.take_dirty();
+        if self.root.is_none() || rt.is_dirty(root_scope) {
+            // The diff runs inside the root scope, so that the views of
+            // merged candidates, which run during the diff, subscribe the
+            // root to what they read.
+            rt.run(root_scope, |rt| {
+                let el = view(rt);
+                self.stats.scopes_run += 1;
+                self.apply_root(el, &mut Cx { rt, text });
+            });
+        }
+        for scope in dirty {
+            // A scope may have been run or removed by an earlier one's run.
+            if rt.is_dirty(scope)
+                && let Some(&node) = self.scope_nodes.get(&scope)
+            {
+                self.rerun(node, &mut Cx { rt, text });
+            }
+        }
         self.stats
     }
 
-    fn create(&mut self, el: El<'_, S>, key: Option<u64>, text: &mut TextSystem) -> NodeId {
-        self.stats.created += 1;
-        let layout = self.layout.create(&el.style.layout);
+    /// Makes the retained tree match `root` directly, without a root view.
+    /// Signals read while building are not tracked. The root always fills
+    /// the window.
+    pub fn build(&mut self, root: El<S>, rt: &mut Runtime, text: &mut TextSystem) -> BuildStats {
+        self.stats = BuildStats::default();
+        self.apply_root(root, &mut Cx { rt, text });
+        self.stats
+    }
+
+    fn apply_root(&mut self, root: El<S>, cx: &mut Cx<'_>) {
+        let root = root.fill();
+        self.root = Some(match self.root {
+            Some(old) => self.patch(old, root, None, cx),
+            None => self.create(root, None, cx),
+        });
+    }
+
+    /// Runs the view of the split scope on `node` again and patches the
+    /// subtree under it.
+    fn rerun(&mut self, node: NodeId, cx: &mut Cx<'_>) {
+        let data = self.node_mut(node).scope.take().expect("a scope lives on this node");
+        let (key, parent) = (self.node(node).key, self.node(node).parent);
+        let el = cx.rt.run(data.id, |rt| (data.view)(rt, data.deps.as_any()));
+        self.stats.scopes_run += 1;
+        let now = self.patch(node, el, key, cx);
+        self.scope_nodes.insert(data.id, now);
+        self.node_mut(now).scope = Some(data);
+        if now == node {
+            return;
+        }
+        // The view returned another kind of element, so the node was replaced.
+        self.node_mut(now).parent = parent;
+        match parent {
+            Some(parent) => {
+                let children = &mut self.node_mut(parent).children;
+                let at = children
+                    .iter()
+                    .position(|&child| child == node)
+                    .expect("a node is among its parent's children");
+                children[at] = now;
+                let (layout, children) = (self.node(parent).layout, self.node(parent).children.clone());
+                self.set_layout_children(layout, &children);
+            }
+            None => self.root = Some(now),
+        }
+    }
+
+    fn create(&mut self, el: El<S>, key: Option<u64>, cx: &mut Cx<'_>) -> NodeId {
         let (kind, children) = match el.kind {
+            Kind::Scope(scope) => {
+                return match self.mode {
+                    Mode::Coarse => {
+                        let inner = (scope.view)(cx.rt, scope.deps.as_any());
+                        self.create(inner, key, cx)
+                    }
+                    Mode::Fine => {
+                        let id = cx.rt.create_scope();
+                        let inner = cx.rt.run(id, |rt| (scope.view)(rt, scope.deps.as_any()));
+                        self.stats.scopes_run += 1;
+                        let node = self.create(inner, key, cx);
+                        debug_assert!(self.node(node).scope.is_none(), "a scope's view returned another scope");
+                        self.node_mut(node).scope = Some(ScopeData {
+                            id,
+                            deps: scope.deps,
+                            view: scope.view,
+                        });
+                        self.scope_nodes.insert(id, node);
+                        node
+                    }
+                };
+            }
             Kind::Children(children) => (
                 NodeKind::Children,
-                children
-                    .into_iter()
-                    .map(|child| self.create(child, None, text))
-                    .collect(),
+                children.into_iter().map(|child| self.create(child, None, cx)).collect(),
             ),
             Kind::Keyed(children) => (
                 NodeKind::Children,
                 children
                     .into_iter()
-                    .map(|(key, child)| self.create(child, Some(key), text))
+                    .map(|(key, child)| self.create(child, Some(key), cx))
                     .collect(),
             ),
-            Kind::Text {
-                text: string,
-                size,
-                color,
-            } => {
-                let shaped = text.layout(string, size);
-                self.layout.set_intrinsic(layout, Some((shaped.width, shaped.height)));
+            Kind::Text { text, size, color } => {
+                let shaped = cx.text.layout(&text, size);
                 (
                     NodeKind::Text {
-                        text: string.to_owned(),
+                        text,
                         size,
                         color,
                         shaped,
@@ -177,20 +322,27 @@ impl<S: 'static> Ui<S> {
                     Vec::new(),
                 )
             }
-            Kind::Scroll(child) => (NodeKind::Scroll { offset: 0.0 }, vec![self.create(*child, None, text)]),
+            Kind::Scroll(child) => (NodeKind::Scroll { offset: 0.0 }, vec![self.create(*child, None, cx)]),
         };
+        self.stats.created += 1;
+        let layout = self.layout.create(&el.style.layout);
+        if let NodeKind::Text { shaped, .. } = &kind {
+            self.layout.set_intrinsic(layout, Some((shaped.width, shaped.height)));
+        }
         self.set_layout_children(layout, &children);
         let node = Node {
             kind,
+            parent: None,
             key,
             style: el.style,
             children,
             layout,
+            scope: None,
             on_press: el.on_press,
             on_enter: el.on_enter,
             on_scroll: el.on_scroll,
         };
-        match self.free.pop() {
+        let id = match self.free.pop() {
             Some(slot) => {
                 self.nodes[slot as usize] = Some(node);
                 NodeId(slot)
@@ -199,14 +351,28 @@ impl<S: 'static> Ui<S> {
                 self.nodes.push(Some(node));
                 NodeId(self.nodes.len() as u32 - 1)
             }
+        };
+        self.adopt(id);
+        id
+    }
+
+    /// Points the children of `id` back at it.
+    fn adopt(&mut self, id: NodeId) {
+        for at in 0..self.node(id).children.len() {
+            let child = self.node(id).children[at];
+            self.node_mut(child).parent = Some(id);
         }
     }
 
-    fn destroy(&mut self, id: NodeId) {
+    fn destroy(&mut self, id: NodeId, rt: &mut Runtime) {
         let node = self.nodes[id.0 as usize].take().expect("node is alive");
         self.stats.removed += 1;
         for child in node.children {
-            self.destroy(child);
+            self.destroy(child, rt);
+        }
+        if let Some(scope) = node.scope {
+            rt.dispose_scope(scope.id);
+            self.scope_nodes.remove(&scope.id);
         }
         self.layout.remove(node.layout);
         self.free.push(id.0);
@@ -220,9 +386,53 @@ impl<S: 'static> Ui<S> {
         self.layout.set_children(parent, &ids);
     }
 
-    /// Patches node `id` to match `el`, or replaces it if they are of
-    /// different kinds. Returns the node that now stands for `el`.
-    fn update(&mut self, id: NodeId, el: El<'_, S>, key: Option<u64>, text: &mut TextSystem) -> NodeId {
+    /// Makes node `id` match `el`, or replaces it if they are of different
+    /// kinds. Returns the node that now stands for `el`.
+    fn patch(&mut self, id: NodeId, el: El<S>, key: Option<u64>, cx: &mut Cx<'_>) -> NodeId {
+        let el = match el.kind {
+            Kind::Scope(scope) if self.mode == Mode::Coarse => {
+                let inner = (scope.view)(cx.rt, scope.deps.as_any());
+                return self.patch(id, inner, key, cx);
+            }
+            Kind::Scope(scope) => {
+                let Some(mut data) = self.node_mut(id).scope.take() else {
+                    // The node was not a scope before: start over.
+                    self.destroy(id, cx.rt);
+                    return self.create(
+                        El {
+                            kind: Kind::Scope(scope),
+                            ..el
+                        },
+                        key,
+                        cx,
+                    );
+                };
+                if data.deps.same(scope.deps.as_any()) && !cx.rt.is_dirty(data.id) {
+                    // Nothing this scope depends on changed: leave its whole
+                    // subtree as it is.
+                    let node = self.node_mut(id);
+                    node.key = key;
+                    node.scope = Some(data);
+                    return id;
+                }
+                data.deps = scope.deps;
+                data.view = scope.view;
+                let inner = cx.rt.run(data.id, |rt| (data.view)(rt, data.deps.as_any()));
+                self.stats.scopes_run += 1;
+                let now = self.patch(id, inner, key, cx);
+                self.scope_nodes.insert(data.id, now);
+                self.node_mut(now).scope = Some(data);
+                return now;
+            }
+            _ => el,
+        };
+
+        // An ordinary element where a split scope used to be.
+        if let Some(scope) = self.node_mut(id).scope.take() {
+            cx.rt.dispose_scope(scope.id);
+            self.scope_nodes.remove(&scope.id);
+        }
+
         let node = self.node_mut(id);
         let same_kind = matches!(
             (&node.kind, &el.kind),
@@ -231,8 +441,8 @@ impl<S: 'static> Ui<S> {
                 | (NodeKind::Scroll { .. }, Kind::Scroll(_))
         );
         if !same_kind {
-            self.destroy(id);
-            return self.create(el, key, text);
+            self.destroy(id, cx.rt);
+            return self.create(el, key, cx);
         }
 
         let layout = node.layout;
@@ -248,6 +458,7 @@ impl<S: 'static> Ui<S> {
         self.stats.kept += 1;
 
         match el.kind {
+            Kind::Scope(_) => unreachable!("scopes were handled above"),
             Kind::Text {
                 text: string,
                 size: new_size,
@@ -263,21 +474,19 @@ impl<S: 'static> Ui<S> {
                     unreachable!("kinds were checked to match")
                 };
                 *color = new_color;
-                if old != string || *size != new_size {
-                    old.clear();
-                    old.push_str(string);
+                if *old != string || *size != new_size {
+                    *shaped = cx.text.layout(&string, new_size);
+                    *old = string;
                     *size = new_size;
-                    *shaped = text.layout(string, new_size);
                     let intrinsic = (shaped.width, shaped.height);
                     self.layout.set_intrinsic(layout, Some(intrinsic));
                 }
             }
             Kind::Scroll(child) => {
                 let old = self.node(id).children[0];
-                let new = self.update(old, *child, None, text);
+                let new = self.patch(old, *child, None, cx);
                 if new != old {
-                    self.node_mut(id).children[0] = new;
-                    self.set_layout_children(layout, &[new]);
+                    self.finish_children(id, vec![new], true);
                 }
             }
             Kind::Children(children) => {
@@ -288,15 +497,15 @@ impl<S: 'static> Ui<S> {
                 for child in children {
                     new.push(match old.next() {
                         Some(previous) => {
-                            let now = self.update(previous, child, None, text);
+                            let now = self.patch(previous, child, None, cx);
                             changed |= now != previous;
                             now
                         }
-                        None => self.create(child, None, text),
+                        None => self.create(child, None, cx),
                     });
                 }
                 for surplus in old {
-                    self.destroy(surplus);
+                    self.destroy(surplus, cx.rt);
                 }
                 self.finish_children(id, new, changed);
             }
@@ -312,7 +521,7 @@ impl<S: 'static> Ui<S> {
                 if in_place {
                     // Nothing was inserted, removed or moved: the common case.
                     for (previous, (key, child)) in old.into_iter().zip(children) {
-                        let now = self.update(previous, child, Some(key), text);
+                        let now = self.patch(previous, child, Some(key), cx);
                         changed |= now != previous;
                         new.push(now);
                     }
@@ -321,17 +530,17 @@ impl<S: 'static> Ui<S> {
                     for node in old {
                         match self.node(node).key {
                             Some(key) => drop(by_key.insert(key, node)),
-                            None => self.destroy(node),
+                            None => self.destroy(node, cx.rt),
                         }
                     }
                     for (key, child) in children {
                         new.push(match by_key.remove(&key) {
-                            Some(previous) => self.update(previous, child, Some(key), text),
-                            None => self.create(child, Some(key), text),
+                            Some(previous) => self.patch(previous, child, Some(key), cx),
+                            None => self.create(child, Some(key), cx),
                         });
                     }
                     for (_, gone) in by_key {
-                        self.destroy(gone);
+                        self.destroy(gone, cx.rt);
                     }
                 }
                 self.finish_children(id, new, changed);
@@ -340,12 +549,35 @@ impl<S: 'static> Ui<S> {
         id
     }
 
+    /// Stores a node's new children. `changed` says whether the list differs
+    /// from before in any way.
     fn finish_children(&mut self, id: NodeId, children: Vec<NodeId>, changed: bool) {
         if changed {
             let layout = self.node(id).layout;
             self.set_layout_children(layout, &children);
         }
         self.node_mut(id).children = children;
+        if changed {
+            self.adopt(id);
+        }
+    }
+
+    /// The text of every text node, in tree order. For tests.
+    pub fn texts(&self) -> Vec<String> {
+        fn walk<S: 'static>(ui: &Ui<S>, id: NodeId, out: &mut Vec<String>) {
+            let node = ui.node(id);
+            if let NodeKind::Text { text, .. } = &node.kind {
+                out.push(text.to_string());
+            }
+            for &child in &node.children {
+                walk(ui, child, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(root) = self.root {
+            walk(self, root, &mut out);
+        }
+        out
     }
 
     // ---- Layout and paint.

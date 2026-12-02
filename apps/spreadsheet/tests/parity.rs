@@ -1,9 +1,9 @@
-//! The engine app and the Iced app must end every benchmark script in the
-//! same state. Needs a GPU adapter.
+//! The engine app, in every mode, and the Iced app must end every benchmark
+//! script in the same state, and the engine's modes must draw the same pixels. Needs a GPU adapter.
 
 use harness::{Driver, Input, Key, Recorder, Script, click};
 use sheet_spec::{Config, Fanout, cell_center, workloads};
-use spreadsheet::EngineDriver;
+use spreadsheet::{EngineDriver, Mode};
 use spreadsheet_iced::IcedDriver;
 
 const ROWS: usize = 200;
@@ -19,26 +19,37 @@ fn check(virtualized: bool) {
             };
             let mut iced = IcedDriver::new(workload.config);
             iced.run(&script, &mut Recorder::new());
-            let mut engine = EngineDriver::new(workload.config);
-            engine.run(&script, &mut Recorder::new());
-            let (expected, actual) = (iced.model().observable(), engine.model().observable());
+            let expected = iced.model().observable();
+            let mut pixels = Vec::new();
+            for mode in [Mode::Coarse, Mode::Fine] {
+                let mut engine = EngineDriver::new(workload.config, mode);
+                engine.run(&script, &mut Recorder::new());
+                let actual = engine.model().observable();
+                assert!(
+                    expected == actual,
+                    "{} in {mode:?} differs after {upto} of {len} frames:\n\
+                     iced:   sheet {} top {} hovered {:?} editing {:?}\n\
+                     engine: sheet {} top {} hovered {:?} editing {:?}\n\
+                     rows equal: {}, cells equal: {}",
+                    workload.name,
+                    expected.active_sheet,
+                    expected.top_row,
+                    expected.hovered,
+                    expected.editing,
+                    actual.active_sheet,
+                    actual.top_row,
+                    actual.hovered,
+                    actual.editing,
+                    expected.rows == actual.rows,
+                    expected.cells == actual.cells,
+                );
+                pixels.push(engine.screenshot());
+            }
+            // Which boundaries are active must not change what is drawn.
             assert!(
-                expected == actual,
-                "{} differs after {upto} of {len} frames:\n\
-                 iced:   sheet {} top {} hovered {:?} editing {:?}\n\
-                 engine: sheet {} top {} hovered {:?} editing {:?}\n\
-                 rows equal: {}, cells equal: {}",
-                workload.name,
-                expected.active_sheet,
-                expected.top_row,
-                expected.hovered,
-                expected.editing,
-                actual.active_sheet,
-                actual.top_row,
-                actual.hovered,
-                actual.editing,
-                expected.rows == actual.rows,
-                expected.cells == actual.cells,
+                pixels[0] == pixels[1],
+                "{}: coarse and fine drew different pixels after {upto} frames",
+                workload.name
             );
         }
     }
@@ -68,8 +79,10 @@ fn input_in_the_very_first_frame_is_handled() {
     script.frame([Input::Key(Key::Char('4')), Input::Key(Key::Char('2'))]);
     let mut iced = IcedDriver::new(config);
     iced.run(&script, &mut Recorder::new());
-    let mut engine = EngineDriver::new(config);
-    engine.run(&script, &mut Recorder::new());
-    assert_eq!(engine.model().editing().map(|(_, buffer)| buffer), Some("42"));
-    assert!(iced.model().observable() == engine.model().observable());
+    for mode in [Mode::Coarse, Mode::Fine] {
+        let mut engine = EngineDriver::new(config, mode);
+        engine.run(&script, &mut Recorder::new());
+        assert_eq!(engine.model().editing().map(|(_, buffer)| buffer), Some("42"));
+        assert!(iced.model().observable() == engine.model().observable());
+    }
 }

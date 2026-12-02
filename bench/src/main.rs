@@ -61,13 +61,16 @@ struct Args {
 enum Mode {
     /// The Iced version of the app: the external reference.
     Iced,
-    /// The engine, re-running and diffing the whole view on every change.
+    /// The engine with every candidate boundary merged: any change re-runs
+    /// and diffs the whole view.
     Coarse,
+    /// The engine with every candidate boundary split: a change re-runs only
+    /// the scopes that read what changed.
+    Fine,
 }
 
 /// What the runner needs from an implementation besides playing scripts.
 trait Subject: Driver {
-    fn create(config: Config) -> Self;
     /// GPU adapter name and backend.
     fn gpu(&self) -> String;
     /// Cells the app currently builds.
@@ -77,9 +80,6 @@ trait Subject: Driver {
 }
 
 impl Subject for IcedDriver {
-    fn create(config: Config) -> Self {
-        IcedDriver::new(config)
-    }
     fn gpu(&self) -> String {
         IcedDriver::gpu(self).to_owned()
     }
@@ -92,9 +92,6 @@ impl Subject for IcedDriver {
 }
 
 impl Subject for EngineDriver {
-    fn create(config: Config) -> Self {
-        EngineDriver::new(config)
-    }
     fn gpu(&self) -> String {
         EngineDriver::gpu(self).to_owned()
     }
@@ -203,9 +200,9 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-fn lifecycle<D: Subject>(rows: usize, virtualized: bool) -> Lifecycle {
+fn lifecycle<D: Subject>(create: fn(Config) -> D, rows: usize, virtualized: bool) -> Lifecycle {
     let config = workloads::all(rows, virtualized).remove(0).config;
-    let mut driver = D::create(config);
+    let mut driver = create(config);
     let mut one_frame = Script::new();
     one_frame.frame([]);
 
@@ -235,12 +232,17 @@ fn lifecycle<D: Subject>(rows: usize, virtualized: bool) -> Lifecycle {
 fn main() -> std::io::Result<()> {
     let args = Args::parse();
     match args.mode {
-        Mode::Iced => run::<IcedDriver>(args, "iced"),
-        Mode::Coarse => run::<EngineDriver>(args, "coarse"),
+        Mode::Iced => run(args, "iced", IcedDriver::new),
+        Mode::Coarse => run(args, "coarse", |config| {
+            EngineDriver::new(config, spreadsheet::Mode::Coarse)
+        }),
+        Mode::Fine => run(args, "fine", |config| {
+            EngineDriver::new(config, spreadsheet::Mode::Fine)
+        }),
     }
 }
 
-fn run<D: Subject>(args: Args, mode: &'static str) -> std::io::Result<()> {
+fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> std::io::Result<()> {
     let subscriber = tracing_subscriber::registry().with(StageLayer);
     #[cfg(feature = "tracy")]
     let subscriber = subscriber.with(tracing_tracy::TracyLayer::default());
@@ -264,7 +266,7 @@ fn run<D: Subject>(args: Args, mode: &'static str) -> std::io::Result<()> {
     let mut runs: Vec<Vec<Vec<Sample>>> = workloads.iter().map(|_| Vec::new()).collect();
     for run in 0..args.runs {
         for (workload, runs) in workloads.iter().zip(&mut runs) {
-            let mut driver = D::create(workload.config);
+            let mut driver = create(workload.config);
             let mut recorder = Recorder::new();
             driver.run(&workload.script, &mut recorder);
             gpu = driver.gpu();
@@ -342,7 +344,7 @@ fn run<D: Subject>(args: Args, mode: &'static str) -> std::io::Result<()> {
 
     let lifecycle: Vec<Lifecycle> = grids
         .iter()
-        .map(|&virtualized| lifecycle::<D>(args.rows, virtualized))
+        .map(|&virtualized| lifecycle(create, args.rows, virtualized))
         .collect();
     println!();
     for l in &lifecycle {

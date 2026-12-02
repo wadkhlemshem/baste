@@ -1,9 +1,12 @@
 //! Elements: the short-lived description of the screen that view code builds.
 
+use std::any::Any;
 use std::rc::Rc;
 
 use layout::{Dim, Direction, LayoutStyle};
 use render::{Border, Color};
+
+use crate::reactive::Runtime;
 
 pub(crate) type Handler<S> = Rc<dyn Fn(&mut S)>;
 pub(crate) type ScrollHandler<S> = Rc<dyn Fn(&mut S, f32)>;
@@ -16,31 +19,56 @@ pub struct Style {
     pub radius: f32,
 }
 
-pub(crate) enum Kind<'a, S> {
+pub(crate) enum Kind<S> {
     /// Children matched to the previous build by position.
-    Children(Vec<El<'a, S>>),
+    Children(Vec<El<S>>),
     /// Children matched to the previous build by key.
-    Keyed(Vec<(u64, El<'a, S>)>),
+    Keyed(Vec<(u64, El<S>)>),
     Text {
-        text: &'a str,
+        text: Rc<str>,
         size: f32,
         color: Color,
     },
     /// One child that may be taller than this element, scrolled by the wheel.
-    Scroll(Box<El<'a, S>>),
+    Scroll(Box<El<S>>),
+    /// A candidate boundary: a function that produces the element.
+    Scope(ScopeEl<S>),
 }
 
-/// One element. It may borrow from app state for `'a`, which lasts only until
-/// the element has been applied to the retained tree.
-pub struct El<'a, S> {
-    pub(crate) kind: Kind<'a, S>,
+/// The values a scope's view depends on besides the signals it reads,
+/// compared to decide whether an existing scope must run again.
+pub(crate) trait Deps: Any {
+    fn same(&self, other: &dyn Any) -> bool;
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl<D: PartialEq + 'static> Deps for D {
+    fn same(&self, other: &dyn Any) -> bool {
+        other.downcast_ref::<D>() == Some(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+pub(crate) type ScopeView<S> = Rc<dyn Fn(&mut Runtime, &dyn Any) -> El<S>>;
+
+pub(crate) struct ScopeEl<S> {
+    pub deps: Box<dyn Deps>,
+    pub view: ScopeView<S>,
+}
+
+/// One element: part of the short-lived description of the screen.
+pub struct El<S> {
+    pub(crate) kind: Kind<S>,
     pub(crate) style: Style,
     pub(crate) on_press: Option<Handler<S>>,
     pub(crate) on_enter: Option<Handler<S>>,
     pub(crate) on_scroll: Option<ScrollHandler<S>>,
 }
 
-fn element<'a, S>(kind: Kind<'a, S>, direction: Direction) -> El<'a, S> {
+fn element<S>(kind: Kind<S>, direction: Direction) -> El<S> {
     let layout = LayoutStyle {
         direction,
         ..LayoutStyle::default()
@@ -58,27 +86,28 @@ fn element<'a, S>(kind: Kind<'a, S>, direction: Direction) -> El<'a, S> {
 }
 
 /// Children side by side.
-pub fn row<'a, S>(children: impl IntoIterator<Item = El<'a, S>>) -> El<'a, S> {
+pub fn row<S>(children: impl IntoIterator<Item = El<S>>) -> El<S> {
     element(Kind::Children(children.into_iter().collect()), Direction::Row)
 }
 
 /// Children stacked top to bottom.
-pub fn column<'a, S>(children: impl IntoIterator<Item = El<'a, S>>) -> El<'a, S> {
+pub fn column<S>(children: impl IntoIterator<Item = El<S>>) -> El<S> {
     element(Kind::Children(children.into_iter().collect()), Direction::Column)
 }
 
 /// Children stacked top to bottom, each with a key that is unique among them.
 /// A child keeps its retained node when its key appears again in the next
 /// build, wherever it has moved to. Lists whose items move must use this.
-pub fn keyed_column<'a, S>(children: impl IntoIterator<Item = (u64, El<'a, S>)>) -> El<'a, S> {
+pub fn keyed_column<S>(children: impl IntoIterator<Item = (u64, El<S>)>) -> El<S> {
     element(Kind::Keyed(children.into_iter().collect()), Direction::Column)
 }
 
-/// One line of text, 16 pixels and black unless changed.
-pub fn text<S>(text: &str) -> El<'_, S> {
+/// One line of text, 16 pixels and black unless changed. The text is shared,
+/// not copied, when it is already an `Rc<str>`.
+pub fn text<S>(text: impl Into<Rc<str>>) -> El<S> {
     element(
         Kind::Text {
-            text,
+            text: text.into(),
             size: 16.0,
             color: Color::BLACK,
         },
@@ -88,13 +117,37 @@ pub fn text<S>(text: &str) -> El<'_, S> {
 
 /// A viewport onto `child`, which may be taller than it. The wheel scrolls
 /// it; the scroll position is kept by the engine, not by the app.
-pub fn scroll<'a, S>(child: El<'a, S>) -> El<'a, S> {
+pub fn scroll<S>(child: El<S>) -> El<S> {
     let mut el = element(Kind::Scroll(Box::new(child)), Direction::Column);
     el.style.layout.scroll = true;
     el
 }
 
-impl<'a, S> El<'a, S> {
+/// A candidate boundary around the element that `view` returns.
+///
+/// Whether the boundary is active is the engine's choice, not the caller's.
+/// Merged, `view` simply runs as part of the scope around it. Split, the
+/// boundary subscribes to the signals `view` reads and runs again by itself
+/// when one changes; when the scope around it runs again, an existing split
+/// boundary is left alone unless `deps` differs from last time.
+///
+/// So `view` must depend on nothing but `deps` and signals. It must return an
+/// ordinary element, not another `scope`, and styling or handlers go on that
+/// element: builder methods called on the result of `scope` have no effect.
+pub fn scope<S, D: PartialEq + 'static>(deps: D, view: impl Fn(&mut Runtime, &D) -> El<S> + 'static) -> El<S> {
+    let view: ScopeView<S> = Rc::new(move |rt: &mut Runtime, deps: &dyn Any| {
+        view(rt, deps.downcast_ref::<D>().expect("a scope's deps keep their type"))
+    });
+    element(
+        Kind::Scope(ScopeEl {
+            deps: Box::new(deps),
+            view,
+        }),
+        Direction::Column,
+    )
+}
+
+impl<S> El<S> {
     pub fn width(mut self, pixels: f32) -> Self {
         self.style.layout.width = Dim::Px(pixels);
         self

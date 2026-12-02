@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use baste_core::{El, Event, Ui};
+use baste_core::{El, Event, Mode, Runtime, Ui};
 use render::{Color, Gpu, Renderer, Scene, TextSystem};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -23,13 +23,26 @@ pub enum Key {
     Backspace,
 }
 
+/// The function that describes the whole screen from the app's signals.
+pub type RootView<S> = Box<dyn Fn(&mut Runtime) -> El<S>>;
+
+/// Creates an app's signals from its state and returns the root view.
+pub type Mount<S> = Box<dyn FnOnce(&mut S, &mut Runtime) -> RootView<S>>;
+
+/// Brings an app's signals up to date with its state.
+pub type Sync<S> = Box<dyn FnMut(&mut S, &mut Runtime)>;
+
 /// An app: its state, how to show it, and what keys and resizing do to it.
 pub struct App<S> {
     pub title: &'static str,
     /// Initial size in logical pixels.
     pub size: (u32, u32),
+    pub mode: Mode,
     pub state: S,
-    pub view: for<'a> fn(&'a S) -> El<'a, S>,
+    /// Creates the app's signals from its state and returns the root view.
+    pub mount: Mount<S>,
+    /// Runs after anything changed the state, to bring the signals up to date.
+    pub sync: Sync<S>,
     pub on_key: fn(&mut S, Key),
     /// Called with the new height in logical pixels.
     pub on_resize: fn(&mut S, f32),
@@ -45,38 +58,38 @@ struct Graphics {
 
 struct Runner<S> {
     app: App<S>,
+    rt: Runtime,
     ui: Ui<S>,
     text: TextSystem,
     graphics: Option<Graphics>,
-    /// The retained tree does not yet match the state.
-    stale: bool,
 }
 
 impl<S: 'static> Runner<S> {
-    /// Routes an event to its handler, runs it, and schedules a redraw.
-    fn dispatch(&mut self, event: Event) {
-        if let Some(action) = self.ui.route(event) {
-            action.run(&mut self.app.state);
-            self.stale = true;
-        }
+    /// Brings the signals up to date with the state and schedules a redraw.
+    fn changed(&mut self) {
+        (self.app.sync)(&mut self.app.state, &mut self.rt);
         if let Some(graphics) = &self.graphics {
             graphics.window.request_redraw();
         }
     }
 
-    fn redraw(&mut self) {
-        let Some(graphics) = &mut self.graphics else { return };
-        if self.stale {
-            self.ui.build((self.app.view)(&self.app.state), &mut self.text);
-            self.ui.layout();
-            self.stale = false;
+    /// Routes an event to its handler and runs it.
+    fn dispatch(&mut self, event: Event) {
+        if let Some(action) = self.ui.route(event) {
+            action.run(&mut self.app.state);
         }
+        self.changed();
+    }
+
+    fn redraw(&mut self) {
+        self.ui.update(&mut self.rt, &mut self.text);
+        self.ui.layout();
         // A scroll may have put something else under the cursor.
         if let Some(action) = self.ui.settle_hover() {
             action.run(&mut self.app.state);
-            self.stale = true;
-            graphics.window.request_redraw();
+            self.changed();
         }
+        let Some(graphics) = &mut self.graphics else { return };
 
         let scale = graphics.window.scale_factor() as f32;
         let (width, height) = (
@@ -151,8 +164,7 @@ impl<S: 'static> ApplicationHandler for Runner<S> {
                 let logical = size.to_logical::<f32>(scale);
                 self.ui.resize(logical.width, logical.height);
                 (self.app.on_resize)(&mut self.app.state, logical.height);
-                self.stale = true;
-                graphics.window.request_redraw();
+                self.changed();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let position = position.to_logical::<f32>(scale);
@@ -186,8 +198,7 @@ impl<S: 'static> ApplicationHandler for Runner<S> {
                 };
                 if let Some(key) = key {
                     (self.app.on_key)(&mut self.app.state, key);
-                    self.stale = true;
-                    graphics.window.request_redraw();
+                    self.changed();
                 }
             }
             _ => {}
@@ -196,15 +207,20 @@ impl<S: 'static> ApplicationHandler for Runner<S> {
 }
 
 /// Opens a window and runs `app` in it until the window is closed.
-pub fn run<S: 'static>(app: App<S>) -> Result<(), EventLoopError> {
+pub fn run<S: 'static>(mut app: App<S>) -> Result<(), EventLoopError> {
     let event_loop = EventLoop::new()?;
     let (width, height) = app.size;
+    let mut rt = Runtime::new();
+    let mut ui = Ui::new(width as f32, height as f32, app.mode);
+    let mount = std::mem::replace(&mut app.mount, Box::new(|_, _| unreachable!("mounted once")));
+    let view = mount(&mut app.state, &mut rt);
+    ui.mount(&mut rt, view);
     let mut runner = Runner {
-        ui: Ui::new(width as f32, height as f32),
+        rt,
+        ui,
         app,
         text: TextSystem::new(),
         graphics: None,
-        stale: true,
     };
     event_loop.run_app(&mut runner)
 }

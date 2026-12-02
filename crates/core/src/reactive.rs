@@ -37,6 +37,15 @@ impl<T> Clone for Signal<T> {
 
 impl<T> Copy for Signal<T> {}
 
+/// Two handles are equal when they refer to the same signal.
+impl<T> PartialEq for Signal<T> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.index, self.generation) == (other.index, other.generation)
+    }
+}
+
+impl<T> Eq for Signal<T> {}
+
 /// A handle to "which key is selected", where a reader asks about one key
 /// and is only re-run when the answer for that key changes. Selecting a new
 /// key re-runs the readers of the old and the new key, however many keys
