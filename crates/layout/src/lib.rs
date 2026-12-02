@@ -60,6 +60,8 @@ struct Info {
     fixed: Option<(f32, f32)>,
     /// Where the node was last placed.
     placement: Placement,
+    /// The node is in the list of fixed-size nodes to lay out again.
+    queued: bool,
     /// The node's unrounded position relative to the root. Rounding works on
     /// these, so that a node laid out by itself rounds as it would in a
     /// layout of the whole tree.
@@ -191,8 +193,10 @@ impl LayoutTree {
     fn invalidate(&mut self, from: Option<NodeId>) {
         let mut next = from;
         while let Some(node) = next {
-            if self.info(node).fixed.is_some() {
-                if !self.dirty.contains(&node) {
+            let info = self.info_mut(node);
+            if info.fixed.is_some() {
+                if !info.queued {
+                    info.queued = true;
                     self.dirty.push(node);
                 }
                 return;
@@ -221,7 +225,7 @@ impl LayoutTree {
     /// Removes one node. Its children must be removed separately, and its
     /// parent given a new child list.
     pub fn remove(&mut self, id: LayoutId) {
-        self.dirty.retain(|node| *node != id.0);
+        // If the node is queued for layout, the queue skips it once it is gone.
         if self.last.is_some_and(|(root, ..)| root == id.0) {
             self.last = None;
         }
@@ -267,14 +271,25 @@ impl LayoutTree {
                 .compute_layout_with_measure(root.0, space, measure)
                 .expect("layout cannot fail");
             self.store(root.0, (0.0, 0.0), true);
-            self.dirty.clear();
+            for node in std::mem::take(&mut self.dirty) {
+                if let Some(info) = self.taffy.get_node_context_mut(node) {
+                    info.queued = false;
+                }
+            }
             self.dirty_root = false;
             self.last = Some((root.0, width, height));
             return true;
         }
         let dirty = std::mem::take(&mut self.dirty);
-        for &node in &dirty {
-            let (width, height) = self.info(node).fixed.expect("only fixed-size nodes are recorded");
+        let mut any = false;
+        for node in dirty {
+            // Removed since it was queued, or no longer of fixed size (in
+            // which case the restyle queued something above it).
+            let Some(info) = self.taffy.get_node_context_mut(node) else {
+                continue;
+            };
+            info.queued = false;
+            let Some((width, height)) = info.fixed else { continue };
             let space = Size {
                 width: AvailableSpace::Definite(width),
                 height: AvailableSpace::Definite(height),
@@ -285,8 +300,9 @@ impl LayoutTree {
             // Laid out as a root, the node was put at the origin. Its place
             // in its parent has not changed, so keep the one on record.
             self.store(node, (0.0, 0.0), false);
+            any = true;
         }
-        !dirty.is_empty()
+        any
     }
 
     /// Copies Taffy's results for `node` and everything below it into the
@@ -667,6 +683,9 @@ mod tests {
         tree.set_intrinsic(texts[20], Some((55.0, 16.0)));
         assert!(!tree.dirty_root, "the change stops at the fixed-size cell");
         assert_eq!(tree.dirty, [rows[20].0]);
+        tree.set_intrinsic(texts[20], Some((56.0, 16.0)));
+        assert_eq!(tree.dirty.len(), 1, "a node is queued once");
+        tree.set_intrinsic(texts[20], Some((55.0, 16.0)));
         assert!(tree.compute(root, 400.0, 2000.0));
         assert_eq!(at(&tree, texts[20]), (4.0, 0.0, 55.0, 16.0));
         assert_eq!(
