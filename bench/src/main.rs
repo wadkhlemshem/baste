@@ -15,6 +15,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, ValueEnum};
+use dashboard::DashDriver;
 use harness::{Driver, Recorder, STAGES, Sample, Script, StageLayer, Summary, alloc, percentile};
 use serde::Serialize;
 use sheet_spec::Config;
@@ -44,6 +45,9 @@ struct Args {
     /// Rows per sheet.
     #[arg(long, default_value_t = 3000)]
     rows: usize,
+    /// The test app to run.
+    #[arg(long, value_enum, default_value = "spreadsheet")]
+    app: App,
     #[arg(long, value_enum, default_value = "iced")]
     mode: Mode,
     #[arg(long, value_enum, default_value = "both")]
@@ -60,7 +64,16 @@ struct Args {
     out: PathBuf,
 }
 
-/// The app implementation under test.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum App {
+    /// The spreadsheet: the number of cells an edit changes is a parameter.
+    Spreadsheet,
+    /// The gui-bench dashboard. `--grid` and `--fanouts` do not apply, and
+    /// there is no Iced version yet.
+    Dashboard,
+}
+
+/// The implementation under test.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Mode {
     /// The Iced version of the app: the external reference.
@@ -71,20 +84,47 @@ enum Mode {
     /// The engine with every candidate boundary split: a change re-runs only
     /// the scopes that read what changed.
     Fine,
-    /// The engine with only the grid's candidate split: a fixed
-    /// configuration between the two, for comparison.
+    /// The engine with candidates split down to one level of nesting and
+    /// merged below it: a fixed configuration between the two.
     Split1,
-    /// The engine with the grid and each row split, and cells merged into
-    /// their rows.
+    /// Split down to two levels.
     Split2,
+    /// Split down to three levels.
+    Split3,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Iced => "iced",
+            Mode::Coarse => "coarse",
+            Mode::Fine => "fine",
+            Mode::Split1 => "split1",
+            Mode::Split2 => "split2",
+            Mode::Split3 => "split3",
+        }
+    }
+
+    /// The engine mode, or `None` for Iced.
+    fn engine(self) -> Option<spreadsheet::Mode> {
+        Some(match self {
+            Mode::Iced => return None,
+            Mode::Coarse => spreadsheet::Mode::Coarse,
+            Mode::Fine => spreadsheet::Mode::Fine,
+            Mode::Split1 => spreadsheet::Mode::SplitToDepth(1),
+            Mode::Split2 => spreadsheet::Mode::SplitToDepth(2),
+            Mode::Split3 => spreadsheet::Mode::SplitToDepth(3),
+        })
+    }
 }
 
 /// What the runner needs from an implementation besides playing scripts.
 trait Subject: Driver {
     /// GPU adapter name and backend.
     fn gpu(&self) -> String;
-    /// Cells the app currently builds.
-    fn built_cells(&self) -> usize;
+    /// What memory is counted per: cells the spreadsheet builds, or the
+    /// elements the dashboard's spec counts.
+    fn elements(&self) -> usize;
     /// Drops what the framework retains for the interface between frames.
     fn drop_ui(&mut self);
 }
@@ -93,7 +133,7 @@ impl Subject for IcedDriver {
     fn gpu(&self) -> String {
         IcedDriver::gpu(self).to_owned()
     }
-    fn built_cells(&self) -> usize {
+    fn elements(&self) -> usize {
         self.model().built_cells()
     }
     fn drop_ui(&mut self) {
@@ -105,12 +145,34 @@ impl Subject for EngineDriver {
     fn gpu(&self) -> String {
         EngineDriver::gpu(self).to_owned()
     }
-    fn built_cells(&self) -> usize {
+    fn elements(&self) -> usize {
         self.model().built_cells()
     }
     fn drop_ui(&mut self) {
         EngineDriver::drop_ui(self);
     }
+}
+
+impl Subject for DashDriver {
+    fn gpu(&self) -> String {
+        DashDriver::gpu(self).to_owned()
+    }
+    fn elements(&self) -> usize {
+        dashboard::spec_elements(self.model().rows())
+    }
+    fn drop_ui(&mut self) {
+        DashDriver::drop_ui(self);
+    }
+}
+
+/// Makes a fresh instance of the app under test.
+type Make = Box<dyn Fn() -> Box<dyn Subject>>;
+
+/// One workload: its script and the app it runs against.
+struct Job {
+    name: String,
+    script: Script,
+    make: Make,
 }
 
 #[derive(Serialize)]
@@ -125,7 +187,7 @@ struct Machine {
 #[derive(Serialize)]
 struct Lifecycle {
     grid: &'static str,
-    /// Cells the app builds.
+    /// Cells the spreadsheet builds, or elements the dashboard's spec counts.
     cells: usize,
     /// Building, laying out and drawing the whole interface from nothing.
     first_frame_ms: f64,
@@ -143,7 +205,9 @@ struct Meta {
     commit: String,
     /// The working tree had uncommitted changes outside `bench/results`.
     dirty: bool,
-    mode: &'static str,
+    /// The app, `spreadsheet` or `dashboard`.
+    app: &'static str,
+    mode: String,
     machine: Machine,
     utc: String,
     rows: usize,
@@ -212,9 +276,8 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-fn lifecycle<D: Subject>(create: fn(Config) -> D, rows: usize, virtualized: bool) -> Lifecycle {
-    let config = workloads::all(rows, virtualized).remove(0).config;
-    let mut driver = create(config);
+fn lifecycle(grid: &'static str, make: &Make) -> Lifecycle {
+    let mut driver = make();
     let mut one_frame = Script::new();
     one_frame.frame([]);
 
@@ -230,9 +293,9 @@ fn lifecycle<D: Subject>(create: fn(Config) -> D, rows: usize, virtualized: bool
     driver.drop_ui();
     let teardown = start.elapsed();
 
-    let cells = driver.built_cells();
+    let cells = driver.elements();
     Lifecycle {
-        grid: if virtualized { "virt" } else { "full" },
+        grid,
         cells,
         first_frame_ms: ms(first_frame),
         teardown_ms: ms(teardown),
@@ -241,37 +304,21 @@ fn lifecycle<D: Subject>(create: fn(Config) -> D, rows: usize, virtualized: bool
     }
 }
 
-fn main() -> std::io::Result<()> {
-    let args = Args::parse();
-    match args.mode {
-        Mode::Iced => run(args, "iced", IcedDriver::new),
-        Mode::Coarse => run(args, "coarse", |config| {
-            EngineDriver::new(config, spreadsheet::Mode::Coarse)
-        }),
-        Mode::Fine => run(args, "fine", |config| {
-            EngineDriver::new(config, spreadsheet::Mode::Fine)
-        }),
-        Mode::Split1 => run(args, "split1", |config| {
-            EngineDriver::new(config, spreadsheet::Mode::SplitToDepth(1))
-        }),
-        Mode::Split2 => run(args, "split2", |config| {
-            EngineDriver::new(config, spreadsheet::Mode::SplitToDepth(2))
-        }),
-    }
-}
-
-fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> std::io::Result<()> {
-    let subscriber = tracing_subscriber::registry().with(StageLayer);
-    #[cfg(feature = "tracy")]
-    let subscriber = subscriber.with(tracing_tracy::TracyLayer::default());
-    tracing::subscriber::set_global_default(subscriber).expect("no other subscriber is installed");
-
+/// The spreadsheet's workloads and the app instances to measure creation on.
+fn spreadsheet_jobs(args: &Args) -> (Vec<Job>, Vec<(&'static str, Make)>) {
+    let mode = args.mode;
+    let make = move |config: Config| -> Make {
+        Box::new(move || match mode.engine() {
+            Some(engine) => Box::new(EngineDriver::new(config, engine)) as Box<dyn Subject>,
+            None => Box::new(IcedDriver::new(config)),
+        })
+    };
     let grids: &[bool] = match args.grid {
         Grid::Virtualized => &[true],
         Grid::Full => &[false],
         Grid::Both => &[true, false],
     };
-    let workloads: Vec<workloads::Workload> = grids
+    let jobs = grids
         .iter()
         .flat_map(|&virtualized| {
             if args.fanouts.is_empty() {
@@ -280,12 +327,65 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
                 workloads::fanout_sweep(args.rows, virtualized, &args.fanouts)
             }
         })
-        .filter(|w| {
-            args.filter
-                .as_ref()
-                .is_none_or(|f| f.split(',').any(|part| w.name.contains(part)))
+        .map(|w| Job {
+            name: w.name,
+            script: w.script,
+            make: make(w.config),
         })
         .collect();
+    let probes = grids
+        .iter()
+        .map(|&virtualized| {
+            let config = workloads::all(args.rows, virtualized).remove(0).config;
+            (if virtualized { "virt" } else { "full" }, make(config))
+        })
+        .collect();
+    (jobs, probes)
+}
+
+/// The dashboard's workloads and the app instance to measure creation on.
+fn dashboard_jobs(args: &Args) -> (Vec<Job>, Vec<(&'static str, Make)>) {
+    let engine = args
+        .mode
+        .engine()
+        .expect("there is no Iced version of the dashboard yet");
+    let rows = args.rows;
+    let make = move || -> Make { Box::new(move || Box::new(DashDriver::new(rows, engine)) as Box<dyn Subject>) };
+    let jobs = dash_spec::workloads::all()
+        .into_iter()
+        .map(|w| Job {
+            name: w.name,
+            script: w.script,
+            make: make(),
+        })
+        .collect();
+    (jobs, vec![("dash", make())])
+}
+
+fn main() -> std::io::Result<()> {
+    let args = Args::parse();
+    let subscriber = tracing_subscriber::registry().with(StageLayer);
+    #[cfg(feature = "tracy")]
+    let subscriber = subscriber.with(tracing_tracy::TracyLayer::default());
+    tracing::subscriber::set_global_default(subscriber).expect("no other subscriber is installed");
+
+    let (jobs, probes) = match args.app {
+        App::Spreadsheet => spreadsheet_jobs(&args),
+        App::Dashboard => dashboard_jobs(&args),
+    };
+    let workloads: Vec<Job> = jobs
+        .into_iter()
+        .filter(|job| {
+            args.filter
+                .as_ref()
+                .is_none_or(|f| f.split(',').any(|part| job.name.contains(part)))
+        })
+        .collect();
+    // Result directories of the spreadsheet keep their earlier names.
+    let mode = match args.app {
+        App::Spreadsheet => args.mode.name().to_owned(),
+        App::Dashboard => format!("dashboard-{}", args.mode.name()),
+    };
 
     // Runs are interleaved: every workload once, then every workload again.
     // A stretch of minutes in which the machine is slower then touches one
@@ -294,7 +394,7 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
     let mut runs: Vec<Vec<Vec<Sample>>> = workloads.iter().map(|_| Vec::new()).collect();
     for run in 0..args.runs {
         for (workload, runs) in workloads.iter().zip(&mut runs) {
-            let mut driver = create(workload.config);
+            let mut driver = (workload.make)();
             let mut recorder = Recorder::new();
             driver.run(&workload.script, &mut recorder);
             gpu = driver.gpu();
@@ -371,10 +471,7 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
         summary_csv.push('\n');
     }
 
-    let lifecycle: Vec<Lifecycle> = grids
-        .iter()
-        .map(|&virtualized| lifecycle(create, args.rows, virtualized))
-        .collect();
+    let lifecycle: Vec<Lifecycle> = probes.iter().map(|(grid, make)| lifecycle(grid, make)).collect();
     println!();
     for l in &lifecycle {
         println!(
@@ -396,6 +493,10 @@ fn run<D: Subject>(args: Args, mode: &'static str, create: fn(Config) -> D) -> s
     let meta = Meta {
         commit,
         dirty,
+        app: match args.app {
+            App::Spreadsheet => "spreadsheet",
+            App::Dashboard => "dashboard",
+        },
         mode,
         machine: Machine {
             cpu,

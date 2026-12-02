@@ -168,6 +168,8 @@ name = "bench"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "dash-spec",
+ "dashboard",
  "harness",
  "serde",
  "serde_json",

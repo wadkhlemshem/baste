@@ -11,5 +11,6 @@ mod model;
 #[rustfmt::skip]
 #[allow(clippy::all)]
 pub mod spec;
+pub mod workloads;
 
 pub use model::{Model, Observable};

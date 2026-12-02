@@ -131,7 +131,8 @@ Commands:
 cargo test --workspace --release      # release: the parity tests take minutes in debug
 cargo clippy --workspace --all-targets
 cargo fmt --all
-cargo run --release -p bench -- --mode iced|coarse|fine|split1|split2 [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME[,NAME]] [--fanouts N[,N]]
+cargo run --release -p bench -- --mode iced|coarse|fine|split1|split2|split3 [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME[,NAME]] [--fanouts N[,N]]
+cargo run --release -p bench -- --app dashboard --mode coarse|split1|split2|split3|fine --rows 30|300|1000|3000
 cargo run --release -p spreadsheet [-- --fine] [-- --unvirtualized]   # the engine app in a window
 cargo run --release -p spreadsheet-iced [-- --unvirtualized]   # the Iced app in a window
 ```
@@ -226,7 +227,8 @@ M4a (dashboard port), in progress:
 
 - The app is the `app` scenario of `github.com/zortax/gui-bench`: an analytics dashboard at 30 / 300 / 1,000 / 3,000 rows. Its spec file is copied unchanged into `crates/dash-spec/src/spec.rs` (Apache-2.0, see that crate's `NOTICE`); do not edit or reformat it.
 - `dash_spec::Model` holds the app's state and behaviour, as `sheet_spec::Model` does for the spreadsheet. Hover highlights are not model state: the engine gets its own hover styling, as a framework's built-in widgets have.
-- Done so far: spec and model; the engine features; the app, passing the author's nine layout checks and drawing identical pixels in five configurations. Still to do: workloads, the runner's `--app dashboard`, runs, then the Iced version.
+- Done so far: spec and model; the engine features; the app, passing the author's nine layout checks and drawing identical pixels in five configurations; 20 workloads (`dash_spec::workloads`); the runner's `--app dashboard`. Still to do: the runs of record (announce first), then the Iced version.
+- The dashboard's candidates nest four deep: page, sidebar, top-bar parts and menu at the top; cards, the orders table, nav items and message cards below; then order rows; then cells. So `split1` to `split3` and `fine` are four distinct configurations, plus `coarse`.
 - A font finding: cosmic-text's default sans-serif family (Open Sans) is not installed on the machine of record, so each weight fell back to a different font (bold came out monospace). The dashboard's text system picks an installed family that has regular and bold (`TextSystem::use_family_with_weights`); the spreadsheet keeps the default, so its earlier results stand. An Iced dashboard will need the same family set.
 - A layout bug found and fixed here: a fixed-size node queued for layout inside another queued one lost its position after a later full layout. The spreadsheet has no nested fixed-size nodes, so its M3 results are unaffected.
 - Filling now depends on the parent's direction: a node that fills across its parent's direction is no longer shrinkable along it.
