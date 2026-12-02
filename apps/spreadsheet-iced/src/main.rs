@@ -3,8 +3,8 @@
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::{Subscription, window};
-use sheet_spec::{Config, Fanout, WINDOW_HEIGHT, WINDOW_WIDTH};
-use spreadsheet_iced::{App, KeyInput, Msg};
+use sheet_spec::{Config, Fanout, KeyInput, WINDOW_HEIGHT, WINDOW_WIDTH};
+use spreadsheet_iced::{App, Msg};
 
 fn key(event: keyboard::Event) -> Option<Msg> {
     let keyboard::Event::KeyPressed { key, text, .. } = event else {

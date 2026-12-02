@@ -171,7 +171,7 @@ fn lifecycle(rows: usize, virtualized: bool) -> Lifecycle {
     driver.drop_ui();
     let teardown = start.elapsed();
 
-    let cells = driver.app().built_cells();
+    let cells = driver.model().built_cells();
     Lifecycle {
         grid: if virtualized { "virt" } else { "full" },
         cells,

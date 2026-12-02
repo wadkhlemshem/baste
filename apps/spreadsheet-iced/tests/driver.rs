@@ -33,6 +33,12 @@ fn type_text(script: &mut Script, text: &str) {
     }
 }
 
+/// The hovered cell as (display row, column).
+fn hovered(driver: &IcedDriver) -> Option<(usize, u16)> {
+    let id = driver.model().hovered()?;
+    Some((driver.model().rows().iter().position(|&row| row == id.row)?, id.col))
+}
+
 fn number(text: &str) -> f64 {
     text.parse().unwrap_or_else(|_| panic!("not a number: {text:?}"))
 }
@@ -44,7 +50,7 @@ fn hovering_reaches_the_cell_under_the_cursor() {
         let (x, y) = cell_center(4, 2);
         script.frame([Input::CursorMoved { x, y }]);
         let (driver, _) = play(config(virtualized), &script);
-        assert_eq!(driver.app().hovered(), Some((4, 2)), "virtualized: {virtualized}");
+        assert_eq!(hovered(&driver), Some((4, 2)), "virtualized: {virtualized}");
     }
 }
 
@@ -53,14 +59,14 @@ fn editing_the_source_cell_updates_its_dependents() {
     let mut script = Script::new();
     script.frame([]);
     let (driver, _) = play(config(true), &script);
-    let before: Vec<f64> = (0..COLS).map(|col| number(driver.app().cell_text(0, col))).collect();
+    let before: Vec<f64> = (0..COLS).map(|col| number(driver.model().cell_text(0, col))).collect();
 
     let mut script = Script::new();
     script.frame(click(cell_center(0, 0)));
     type_text(&mut script, "50");
     script.frame([Input::Key(Key::Enter)]);
     let (driver, _) = play(config(true), &script);
-    let app = driver.app();
+    let app = driver.model();
     assert_eq!(app.editing(), None);
     assert_eq!(app.cell_text(0, 0), "50");
     // The source was 1, and every dependent is the source plus constants.
@@ -85,18 +91,18 @@ fn typing_shows_in_the_edit_buffer_and_escape_cancels() {
     type_text(&mut script, "12");
     script.frame([Input::Key(Key::Backspace)]);
     let (driver, _) = play(config(true), &script);
-    assert_eq!(driver.app().editing(), Some("1"));
+    assert_eq!(driver.model().editing().map(|(_, buffer)| buffer), Some("1"));
 
     script.frame([Input::Key(Key::Escape)]);
     let (driver, _) = play(config(true), &script);
-    assert_eq!(driver.app().editing(), None);
+    assert_eq!(driver.model().editing(), None);
 }
 
 #[test]
 fn clicking_a_header_sorts_and_clicking_again_reverses() {
     let column = |driver: &IcedDriver| -> Vec<f64> {
-        (0..driver.app().row_count())
-            .map(|row| number(driver.app().cell_text(row, 5)))
+        (0..driver.model().rows().len())
+            .map(|row| number(driver.model().cell_text(row, 5)))
             .collect()
     };
     let mut script = Script::new();
@@ -120,10 +126,10 @@ fn toolbar_buttons_insert_delete_and_switch_sheets() {
     script.frame(click(Button::InsertRow.center()));
     script.frame(click(Button::InsertRow.center()));
     let (driver, _) = play(config(true), &script);
-    assert_eq!(driver.app().row_count(), 202);
+    assert_eq!(driver.model().rows().len(), 202);
     // Rows 200 and 201 are the 201st and 202nd the sheet has had; the later one is on top.
-    assert_eq!(number(driver.app().cell_text(0, 3)), inserted_value(201, 3));
-    assert_eq!(number(driver.app().cell_text(1, 3)), inserted_value(200, 3));
+    assert_eq!(number(driver.model().cell_text(0, 3)), inserted_value(201, 3));
+    assert_eq!(number(driver.model().cell_text(1, 3)), inserted_value(200, 3));
 
     script.frame(click(Button::DeleteRow.center()));
     script.frame(click(Button::DeleteRow.center()));
@@ -136,18 +142,18 @@ fn toolbar_buttons_insert_delete_and_switch_sheets() {
         },
         &script,
     );
-    assert_eq!(driver.app().row_count(), 199);
+    assert_eq!(driver.model().rows().len(), 199);
     // The original first row is gone. The 17th dependent, in what is now the
     // top row, read the source cell directly.
-    assert_eq!(driver.app().cell_text(0, 5), "#ERR");
+    assert_eq!(driver.model().cell_text(0, 5), "#ERR");
 
     let mut script = Script::new();
     script.frame(click(Button::Sheet2.center()));
     let (driver, _) = play(config(true), &script);
-    assert_eq!(driver.app().active_sheet(), 1);
+    assert_eq!(driver.model().active_sheet(), 1);
     script.frame(click(Button::Sheet1.center()));
     let (driver, _) = play(config(true), &script);
-    assert_eq!(driver.app().active_sheet(), 0);
+    assert_eq!(driver.model().active_sheet(), 0);
 }
 
 #[test]
@@ -156,8 +162,8 @@ fn scrolling_and_resizing_move_the_virtual_window() {
     let mut script = Script::new();
     script.frame([Input::CursorMoved { x, y }, Input::Scroll { lines: 2.0 }]);
     let (driver, _) = play(config(true), &script);
-    assert_eq!(driver.app().top_row(), 6);
-    assert_eq!(driver.app().built_cells(), visible_rows(800.0) * COLS as usize);
+    assert_eq!(driver.model().top_row(), 6);
+    assert_eq!(driver.model().built_cells(), visible_rows(800.0) * COLS as usize);
 
     script.frame([Input::Resize {
         width: 1000,
@@ -165,11 +171,11 @@ fn scrolling_and_resizing_move_the_virtual_window() {
     }]);
     script.frame([Input::Scroll { lines: -10.0 }]);
     let (driver, _) = play(config(true), &script);
-    assert_eq!(driver.app().top_row(), 0);
-    assert_eq!(driver.app().built_cells(), visible_rows(600.0) * COLS as usize);
+    assert_eq!(driver.model().top_row(), 0);
+    assert_eq!(driver.model().built_cells(), visible_rows(600.0) * COLS as usize);
 
     let (driver, _) = play(config(false), &Script::new());
-    assert_eq!(driver.app().built_cells(), 200 * COLS as usize);
+    assert_eq!(driver.model().built_cells(), 200 * COLS as usize);
 }
 
 #[test]
@@ -186,7 +192,7 @@ fn the_live_feed_writes_cells_as_virtual_time_passes() {
     let text = |driver: &IcedDriver| -> Vec<String> {
         (0..30)
             .flat_map(|row| (0..COLS).map(move |col| (row, col)))
-            .map(|(r, c)| driver.app().cell_text(r, c).to_owned())
+            .map(|(r, c)| driver.model().cell_text(r, c).to_owned())
             .collect()
     };
     let (still, _) = play(

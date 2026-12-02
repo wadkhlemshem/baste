@@ -1,6 +1,6 @@
 //! What every version of the spreadsheet test app has in common besides the
-//! recalc engine: screen geometry, configuration and the live-feed data
-//! source. Benchmark scripts aim at these coordinates, so each UI
+//! recalc engine: the app's state and behaviour ([`Model`]), screen geometry,
+//! configuration and the live-feed data source. Benchmark scripts aim at these coordinates, so each UI
 //! implementation must lay the app out to match.
 //!
 //! ```text
@@ -12,7 +12,11 @@
 //! |  cells, COL_W x ROW_H each, COLS per row         |
 //! ```
 
+mod model;
+
 use std::time::Duration;
+
+pub use model::{KeyInput, Model, Observable};
 
 pub use recalc::Fanout;
 use recalc::Rng;

@@ -29,9 +29,9 @@ use iced::{Event, Font, Pixels, Point, Size, Theme, mouse, window};
 use iced_runtime::user_interface::{self, UserInterface};
 use iced_wgpu::graphics::{Shell, Viewport, color};
 use iced_wgpu::{Engine, Renderer, wgpu};
-use sheet_spec::{Config, WINDOW_HEIGHT, WINDOW_WIDTH};
+use sheet_spec::{Config, KeyInput, Model, WINDOW_HEIGHT, WINDOW_WIDTH};
 
-use crate::{App, KeyInput, Msg};
+use crate::{App, Msg};
 
 pub struct IcedDriver {
     app: App,
@@ -130,8 +130,8 @@ impl IcedDriver {
         }
     }
 
-    pub fn app(&self) -> &App {
-        &self.app
+    pub fn model(&self) -> &Model {
+        self.app.model()
     }
 
     /// GPU adapter name and backend, for the run's machine description.
@@ -182,7 +182,7 @@ impl Driver for IcedDriver {
             recorder.begin();
 
             let mut messages = std::mem::take(&mut carried);
-            if app.has_feed() {
+            if app.model().has_feed() {
                 messages.push(Msg::Tick(frame.at));
             }
             let mut resized = false;
