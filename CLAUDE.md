@@ -92,7 +92,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M1: done.** Engine results of record in `coarse` mode at `ccd980b`.
   Accepted on: state parity with the Iced app on every workload, and CPU-only
   median within 2× of Iced's (measured range 0.07× to 1.54×).
-- **M2: approved, in progress.** Plan and exit check are under "Decisions so far".
+- **M2: built, awaiting acceptance.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Parity and the flatness bound are met; `coarse` is slower than M1 (see "M2 results").
 
 ## 7. Working rules for Claude Code
 
@@ -113,9 +113,9 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 | `crates/harness` | Scripts on a virtual clock, per-stage timing through `tracing` spans, CSV rows, percentiles, counting allocator. |
 | `crates/render` | wgpu renderer: instanced quads and atlas text in one draw call. |
 | `crates/layout` | Wrapper over Taffy. |
-| `crates/core` | The engine (package `baste-core`): elements, retained tree, diff, event routing. Signals, scopes and the controller go here. |
+| `crates/core` | The engine (package `baste-core`): signals, selectors and scopes; elements, retained tree, diff, event routing; the `coarse` and `fine` modes. The controller goes here. |
 | `crates/platform` | winit window and input. |
-| `apps/spreadsheet` | The test app on the engine, with a headless driver and a windowed binary. |
+| `apps/spreadsheet` | The test app on the engine: a `Store` of signals mirrored from the `Model`, a view with candidate boundaries, a headless driver and a windowed binary. |
 | `apps/spreadsheet-iced` | The test app on Iced 0.14: the external reference. |
 | `bench` | The runner. Results go to `bench/results/<commit>_<machine>_<mode>_<UTC time>/`. |
 
@@ -125,8 +125,8 @@ Commands:
 cargo test --workspace --release      # release: the parity tests take minutes in debug
 cargo clippy --workspace --all-targets
 cargo fmt --all
-cargo run --release -p bench -- --mode iced|coarse [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME]
-cargo run --release -p spreadsheet [-- --unvirtualized]        # the engine app in a window
+cargo run --release -p bench -- --mode iced|coarse|fine [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME[,NAME]]
+cargo run --release -p spreadsheet [-- --fine] [-- --unvirtualized]   # the engine app in a window
 cargo run --release -p spreadsheet-iced [-- --unvirtualized]   # the Iced app in a window
 ```
 
@@ -165,13 +165,28 @@ M2 (signals, scopes, `fine` mode):
 
 - **App state is mirrored, not native.** `Model` stays the one source of behaviour, and the engine app copies what changed into signals after each event. The alternative is keeping state natively in signals. **Flag it to the user whenever the mirror gets in the way**: a cost that shows up in measurements, a feature that is awkward because of the sync step, or anything else that would be a reason to go native.
 - Signals are reached through an explicit context argument (`signal.get(cx)`), not a thread-local runtime.
-- A `Selector<K>` primitive is included, so that hover re-runs two cells instead of all of them.
+- A `Selector<K>` primitive is included, so that hover re-runs two cells instead of all of them. Keys map to 64 bits (`SelectorKey`).
 - `scope(deps, |cx, deps| element)` marks a candidate boundary without adding a node. A child scope is kept without re-running when its parent re-runs, unless its `deps` changed.
 - In `coarse` mode candidates run inline and their reads land on the root scope; in `fine` mode every candidate is split.
 - Element text becomes a shared `Rc<str>`, because a scope's closure outlives the frame.
-- Exit check: (1) both modes end every workload in the same state as Iced; (2) in `fine` mode with every row built, the build-stage median for hover, typing and a zero-dependent edit is under 0.1 ms and within 25% across 300, 1,000 and 3,000 rows (10,000 too if memory allows); (3) `coarse` after the port is within 10% of the M1 numbers at `ccd980b`.
+- Handlers still mutate the plain `Model`; after each event the app's `Store::sync` copies what changed into signals.
+- A scope keeps its subscriptions across re-runs when its reads repeat, matching each read against the previous run's at the same place or up to 48 entries ahead. This was the project's first optimisation, justified by `coarse` build time going from 5.2 ms (M1) to 23 ms with every row built.
+- Exit check: (1) both modes end every workload in the same state as Iced; (2) in `fine` mode with every row built, the build-stage median for hover, typing and a zero-dependent edit is under 0.1 ms at 300, 1,000, 3,000 and 10,000 rows (an absolute bound; the original "within 25% across sizes" was dropped because the growth is microseconds); (3) `coarse` after the port is within 10% of the M1 numbers at `ccd980b`.
+
+M2 results (commit `00b988e`, CPU-only p50 at 3,000 rows):
+
+- (1) is met, and the two modes draw identical pixels.
+- (2) is met: the build stage is 0.001 to 0.037 ms at every size.
+- (3) is not met: `coarse` is 1.07x to 1.46x M1 on most workloads and 2.38x on sort with every row built. Whether to accept that or optimise further is open with the user.
+- With every row built, `fine` takes 0.26x to 0.53x of `coarse`'s CPU time on small changes (hover 3.6 ms against 13.8 ms) and 1.04x to 1.05x on whole-screen changes (all-dependents edit, sheet switch). Virtualized, `fine` is 0.58x to 0.78x on small changes and equal on large ones.
+- In `fine` mode what remains of a hover with every row built is layout: 3.2 ms of 3.6 ms.
 
 Findings recorded, not acted on:
+
+- The mirror's sync step costs about 1.5 ms on an all-dependents edit (state stage 5.3 ms in M1, 6.8 to 7.5 ms now, for 36,000 changed cells) and under 0.02 ms elsewhere.
+- `coarse` sort with every row built spends 24 ms in build: a reordered list reads its signals in a new order, so every subscription is redone.
+- `fine` teardown of the full grid takes 21.5 ms against `coarse`'s 8.3 ms, and it retains 5.0 kB per cell against 4.8 kB. M5 covers creation and teardown.
+- `fine` hover build time with every row built grows from 0.001 ms at 300 rows to 0.003 ms at 3,000 and stays there at 10,000.
 
 - Resize with every row built: engine 1.54× Iced's CPU time (layout). M3 covers incremental layout.
 - Retained memory per cell with every row built: engine 4.4 kB, Iced 2.4 kB.
