@@ -22,6 +22,10 @@ pub struct Summary {
     pub p95: Duration,
     pub p99: Duration,
     pub max: Duration,
+    /// Percentiles of [`Sample::cpu`]: the total without the wait for the GPU.
+    pub cpu_p50: Duration,
+    pub cpu_p95: Duration,
+    pub cpu_p99: Duration,
     /// Frames whose total exceeded the 60 Hz budget.
     pub missed_60hz: usize,
     /// Frames whose total exceeded the 144 Hz budget.
@@ -43,12 +47,16 @@ impl Summary {
             v
         };
         let totals = sorted_by(&|s| s.total);
+        let cpu = sorted_by(&|s| s.cpu());
         Some(Summary {
             frames: totals.len(),
             p50: percentile(&totals, 50.0),
             p95: percentile(&totals, 95.0),
             p99: percentile(&totals, 99.0),
             max: totals[totals.len() - 1],
+            cpu_p50: percentile(&cpu, 50.0),
+            cpu_p95: percentile(&cpu, 95.0),
+            cpu_p99: percentile(&cpu, 99.0),
             missed_60hz: totals.iter().filter(|t| **t > BUDGET_60HZ).count(),
             missed_144hz: totals.iter().filter(|t| **t > BUDGET_144HZ).count(),
             stage_p50: std::array::from_fn(|i| percentile(&sorted_by(&|s| s.stages[i]), 50.0)),
@@ -59,17 +67,21 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Stage;
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
     }
 
+    /// A sample whose stages each took `total_ms`, except a 1 ms GPU wait.
     fn sample(total_ms: u64, measured: bool) -> Sample {
+        let mut stages = [ms(total_ms); STAGES.len()];
+        stages[Stage::GpuComplete as usize] = ms(1);
         Sample {
             frame: 0,
             at: Duration::ZERO,
             measured,
-            stages: [ms(total_ms); STAGES.len()],
+            stages,
             total: ms(total_ms),
         }
     }
@@ -95,6 +107,7 @@ mod tests {
         assert_eq!(s.missed_60hz, 1);
         assert_eq!(s.missed_144hz, 2);
         assert_eq!(s.stage_p50[0], ms(7));
+        assert_eq!((s.cpu_p50, s.cpu_p99), (ms(6), ms(19)));
         assert_eq!(Summary::of(&[sample(1, false)]), None);
     }
 }

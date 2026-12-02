@@ -4,7 +4,8 @@
 //! `<commit>_<machine>_<mode>_<UTC time>` with:
 //!
 //! - `frames.csv`: one row per frame per run, with per-stage timings
-//! - `summary.csv`: one row per workload over the counted frames of all runs
+//! - `summary.csv`: one row per workload over the counted frames of all runs.
+//!   The `cpu_*` columns leave out the wait for the GPU to finish
 //! - `meta.json`: commit, machine, mode, parameters, and creation, teardown
 //!   and memory figures per grid variant
 
@@ -200,62 +201,82 @@ fn main() -> std::io::Result<()> {
         .filter(|w| args.filter.as_ref().is_none_or(|f| w.name.contains(f.as_str())))
         .collect();
 
+    // Runs are interleaved: every workload once, then every workload again.
+    // A stretch of minutes in which the machine is slower then touches one
+    // run of many workloads instead of every run of a few.
     let mut gpu = String::new();
+    let mut runs: Vec<Vec<Vec<Sample>>> = workloads.iter().map(|_| Vec::new()).collect();
+    for run in 0..args.runs {
+        for (workload, runs) in workloads.iter().zip(&mut runs) {
+            let mut driver = IcedDriver::new(workload.config);
+            let mut recorder = Recorder::new();
+            driver.run(&workload.script, &mut recorder);
+            gpu = driver.gpu().to_owned();
+            runs.push(recorder.samples);
+        }
+        eprintln!("run {} of {} done", run + 1, args.runs);
+    }
+
     let mut frames_csv = format!("{}\n", harness::CSV_HEADER);
-    let mut summary_csv =
-        String::from("workload,frames,p50_ms,p95_ms,p99_ms,max_ms,missed_60hz,missed_144hz,run_p50_spread_pct");
+    let mut summary_csv = String::from(
+        "workload,frames,p50_ms,p95_ms,p99_ms,max_ms,cpu_p50_ms,cpu_p95_ms,cpu_p99_ms,\
+         missed_60hz,missed_144hz,run_p50_spread_pct,run_cpu_p50_spread_pct",
+    );
     for stage in STAGES {
         let _ = write!(summary_csv, ",{}_p50_ms", stage.name());
     }
     summary_csv.push('\n');
 
     println!(
-        "{:<26} {:>6} {:>9} {:>9} {:>9} {:>7} {:>7} {:>8}",
-        "workload", "frames", "p50 ms", "p95 ms", "p99 ms", ">16.7", ">6.9", "spread%"
+        "{:<26} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>6} {:>6} {:>7} {:>7}",
+        "workload", "frames", "p50 ms", "p95 ms", "p99 ms", "cpu p50", "cpu p95", ">16.7", ">6.9", "sprd%", "cpu s%"
     );
-    for workload in &workloads {
-        let mut all: Vec<Sample> = Vec::new();
-        let mut run_p50s: Vec<Duration> = Vec::new();
-        for run in 0..args.runs {
-            let mut driver = IcedDriver::new(workload.config);
-            let mut recorder = Recorder::new();
-            driver.run(&workload.script, &mut recorder);
-            gpu = driver.gpu().to_owned();
-            frames_csv.push_str(&harness::csv_rows(&workload.name, run, &recorder.samples));
-            run_p50s.push(
-                Summary::of(&recorder.samples)
-                    .expect("every workload has counted frames")
-                    .p50,
-            );
-            all.extend(recorder.samples);
+    for (workload, runs) in workloads.iter().zip(&runs) {
+        for (run, samples) in runs.iter().enumerate() {
+            frames_csv.push_str(&harness::csv_rows(&workload.name, run, samples));
         }
-        let s = Summary::of(&all).expect("every workload has counted frames");
+        let per_run: Vec<Summary> = runs
+            .iter()
+            .map(|samples| Summary::of(samples).expect("every workload has counted frames"))
+            .collect();
         // How far apart the runs' medians are, relative to their median.
-        run_p50s.sort_unstable();
-        let spread = (ms(run_p50s[run_p50s.len() - 1]) - ms(run_p50s[0])) / ms(percentile(&run_p50s, 50.0)) * 100.0;
+        let spread = |key: &dyn Fn(&Summary) -> Duration| {
+            let mut medians: Vec<Duration> = per_run.iter().map(key).collect();
+            medians.sort_unstable();
+            (ms(medians[medians.len() - 1]) - ms(medians[0])) / ms(percentile(&medians, 50.0)) * 100.0
+        };
+        let (spread, cpu_spread) = (spread(&|s| s.p50), spread(&|s| s.cpu_p50));
+        let s = Summary::of(runs.iter().flatten()).expect("every workload has counted frames");
         println!(
-            "{:<26} {:>6} {:>9.3} {:>9.3} {:>9.3} {:>7} {:>7} {:>8.1}",
+            "{:<26} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>6} {:>6} {:>7.1} {:>7.1}",
             workload.name,
             s.frames,
             ms(s.p50),
             ms(s.p95),
             ms(s.p99),
+            ms(s.cpu_p50),
+            ms(s.cpu_p95),
             s.missed_60hz,
             s.missed_144hz,
-            spread
+            spread,
+            cpu_spread
         );
         let _ = write!(
             summary_csv,
-            "{},{},{:.4},{:.4},{:.4},{:.4},{},{},{:.2}",
+            "{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{:.2},{:.2}",
             workload.name,
             s.frames,
             ms(s.p50),
             ms(s.p95),
             ms(s.p99),
             ms(s.max),
+            ms(s.cpu_p50),
+            ms(s.cpu_p95),
+            ms(s.cpu_p99),
             s.missed_60hz,
             s.missed_144hz,
-            spread
+            spread,
+            cpu_spread
         );
         for stage in s.stage_p50 {
             let _ = write!(summary_csv, ",{:.4}", ms(stage));

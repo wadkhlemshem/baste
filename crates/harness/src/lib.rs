@@ -115,6 +115,15 @@ pub struct Sample {
     pub total: Duration,
 }
 
+impl Sample {
+    /// The total without the wait for the GPU to finish. GPU completion is
+    /// reported in coarse steps on some backends, which makes short frames
+    /// look noisier than the work the framework did.
+    pub fn cpu(&self) -> Duration {
+        self.total.saturating_sub(self.stages[Stage::GpuComplete as usize])
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Recorder {
     pub samples: Vec<Sample>,
