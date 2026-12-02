@@ -1,9 +1,8 @@
 //! Layout: a thin wrapper over Taffy's flexbox.
 //!
 //! The tree here mirrors the retained UI tree, one layout node per UI node.
-//! Taffy caches results per node and recomputes only below nodes marked
-//! dirty, which this wrapper does when a style, intrinsic size or child list
-//! changes. Whether that is fine-grained enough is a question for M3.
+//! Taffy does the flexbox arithmetic; [`LayoutTree`] decides how much of the
+//! tree to hand it.
 
 use taffy::prelude::*;
 use taffy::{LayoutOutput, Overflow, Point, ScrollableOverflow};
@@ -51,11 +50,49 @@ pub struct Placement {
     pub height: f32,
 }
 
-/// The context Taffy keeps per leaf: its intrinsic size (text, here).
-type Intrinsic = (f32, f32);
+/// What the wrapper keeps per node, stored as Taffy's node context.
+#[derive(Debug, Clone, Copy, Default)]
+struct Info {
+    /// The size of a childless node's own content, such as its text.
+    intrinsic: Option<(f32, f32)>,
+    /// Width and height, if both are fixed. Nothing inside such a node can
+    /// change its size, so layout can start from it: a relayout boundary.
+    fixed: Option<(f32, f32)>,
+    /// Where the node was last placed.
+    placement: Placement,
+    /// The node's unrounded position relative to the root. Rounding works on
+    /// these, so that a node laid out by itself rounds as it would in a
+    /// layout of the whole tree.
+    absolute: (f32, f32),
+}
 
+fn fixed_size(style: &LayoutStyle) -> Option<(f32, f32)> {
+    match (style.width, style.height) {
+        (Dim::Px(width), Dim::Px(height)) => Some((width, height)),
+        _ => None,
+    }
+}
+
+/// A layout tree that recomputes only what a change can affect.
+///
+/// Taffy caches results per node but marks every ancestor of a change dirty
+/// and re-lays out from the root, and its pixel rounding walks the whole tree
+/// on every call. On a 75,000-node grid a compute with nothing changed took
+/// 2.9 ms, and one with a single text changed took 4.3 ms. So this wrapper:
+///
+/// - does nothing when no layout input changed since the last compute;
+/// - starts layout at the nearest fixed-size ancestor of each change, which
+///   is as far as the change can reach;
+/// - keeps its own rounded placements, updated only for nodes it laid out.
 pub struct LayoutTree {
-    taffy: TaffyTree<Intrinsic>,
+    taffy: TaffyTree<Info>,
+    /// Fixed-size nodes with a change inside them since the last compute.
+    dirty: Vec<NodeId>,
+    /// A change since the last compute has no fixed-size node above it, so
+    /// the whole tree must be laid out.
+    dirty_root: bool,
+    /// The root and space of the last compute.
+    last: Option<(NodeId, f32, f32)>,
 }
 
 impl Default for LayoutTree {
@@ -118,69 +155,174 @@ fn convert(style: &LayoutStyle) -> Style {
     }
 }
 
+fn measure(input: taffy::LayoutInput, _node: NodeId, info: Option<&mut Info>, _style: &Style) -> LayoutOutput {
+    let (width, height) = info.and_then(|info| info.intrinsic).unwrap_or((0.0, 0.0));
+    let known = input.known_dimensions;
+    let size = Size {
+        width: known.width.unwrap_or(width),
+        height: known.height.unwrap_or(height),
+    };
+    LayoutOutput::from_sizes(size, ScrollableOverflow::ZERO)
+}
+
 impl LayoutTree {
     pub fn new() -> Self {
+        let mut taffy = TaffyTree::new();
+        // Rounding is done here, for the nodes that were laid out.
+        taffy.disable_rounding();
         LayoutTree {
-            taffy: TaffyTree::new(),
+            taffy,
+            dirty: Vec::new(),
+            dirty_root: true,
+            last: None,
+        }
+    }
+
+    fn info(&self, id: NodeId) -> &Info {
+        self.taffy.get_node_context(id).expect("every node has its info")
+    }
+
+    fn info_mut(&mut self, id: NodeId) -> &mut Info {
+        self.taffy.get_node_context_mut(id).expect("every node has its info")
+    }
+
+    /// Records that layout inside `from` must be redone: from the nearest
+    /// fixed-size node at or above it, or from the root if there is none.
+    fn invalidate(&mut self, from: Option<NodeId>) {
+        let mut next = from;
+        while let Some(node) = next {
+            if self.info(node).fixed.is_some() {
+                if !self.dirty.contains(&node) {
+                    self.dirty.push(node);
+                }
+                return;
+            }
+            next = self.taffy.parent(node);
+            // A subtree that is not attached to the root cannot affect the
+            // layout until it is, and attaching it invalidates its parent.
+            if next.is_none() && self.last.is_none_or(|(root, ..)| root == node) {
+                self.dirty_root = true;
+            }
         }
     }
 
     pub fn create(&mut self, style: &LayoutStyle) -> LayoutId {
+        let info = Info {
+            fixed: fixed_size(style),
+            ..Info::default()
+        };
         LayoutId(
             self.taffy
-                .new_leaf(convert(style))
+                .new_leaf_with_context(convert(style), info)
                 .expect("taffy node creation cannot fail"),
         )
     }
 
-    /// Removes one node. Its children must be removed separately.
+    /// Removes one node. Its children must be removed separately, and its
+    /// parent given a new child list.
     pub fn remove(&mut self, id: LayoutId) {
+        self.dirty.retain(|node| *node != id.0);
+        if self.last.is_some_and(|(root, ..)| root == id.0) {
+            self.last = None;
+        }
         self.taffy.remove(id.0).expect("removed a layout node twice");
     }
 
     pub fn set_style(&mut self, id: LayoutId, style: &LayoutStyle) {
         self.taffy.set_style(id.0, convert(style)).expect("layout node exists");
+        self.info_mut(id.0).fixed = fixed_size(style);
+        // The node's own size may have changed, which is its parent's business.
+        match self.taffy.parent(id.0) {
+            Some(parent) => self.invalidate(Some(parent)),
+            None => self.dirty_root = true,
+        }
     }
 
     /// Sets the size of a childless node's own content, such as its text.
     pub fn set_intrinsic(&mut self, id: LayoutId, size: Option<(f32, f32)>) {
-        self.taffy.set_node_context(id.0, size).expect("layout node exists");
+        self.info_mut(id.0).intrinsic = size;
+        self.taffy.mark_dirty(id.0).expect("layout node exists");
+        // A fixed-size node's content cannot change its size, and a node
+        // with content of its own has no children to lay out.
+        if self.info(id.0).fixed.is_none() || self.taffy.child_count(id.0) > 0 {
+            self.invalidate(Some(id.0));
+        }
     }
 
     pub fn set_children(&mut self, id: LayoutId, children: &[LayoutId]) {
-        // `LayoutId` is a transparent newtype in spirit, but stay safe and copy.
         let children: Vec<NodeId> = children.iter().map(|c| c.0).collect();
         self.taffy.set_children(id.0, &children).expect("layout nodes exist");
+        self.invalidate(Some(id.0));
     }
 
-    /// Lays out the tree under `root` in a space of the given size.
-    pub fn compute(&mut self, root: LayoutId, width: f32, height: f32) {
-        let space = Size {
-            width: AvailableSpace::Definite(width),
-            height: AvailableSpace::Definite(height),
-        };
-        self.taffy
-            .compute_layout_with_measure(root.0, space, |input, _node, intrinsic, _style| {
-                let (width, height) = intrinsic.map_or((0.0, 0.0), |size| *size);
-                let known = input.known_dimensions;
-                let size = Size {
-                    width: known.width.unwrap_or(width),
-                    height: known.height.unwrap_or(height),
-                };
-                LayoutOutput::from_sizes(size, ScrollableOverflow::ZERO)
-            })
-            .expect("layout cannot fail");
-    }
-
-    /// Where the last [`LayoutTree::compute`] placed a node.
-    pub fn placement(&self, id: LayoutId) -> Placement {
-        let layout = self.taffy.layout(id.0).expect("layout node exists");
-        Placement {
-            x: layout.location.x,
-            y: layout.location.y,
-            width: layout.size.width,
-            height: layout.size.height,
+    /// Lays out what changed since the last call, in a space of the given
+    /// size under `root`. Returns whether any node was laid out.
+    pub fn compute(&mut self, root: LayoutId, width: f32, height: f32) -> bool {
+        if self.dirty_root || self.last != Some((root.0, width, height)) {
+            let space = Size {
+                width: AvailableSpace::Definite(width),
+                height: AvailableSpace::Definite(height),
+            };
+            self.taffy
+                .compute_layout_with_measure(root.0, space, measure)
+                .expect("layout cannot fail");
+            self.store(root.0, (0.0, 0.0), true);
+            self.dirty.clear();
+            self.dirty_root = false;
+            self.last = Some((root.0, width, height));
+            return true;
         }
+        let dirty = std::mem::take(&mut self.dirty);
+        for &node in &dirty {
+            let (width, height) = self.info(node).fixed.expect("only fixed-size nodes are recorded");
+            let space = Size {
+                width: AvailableSpace::Definite(width),
+                height: AvailableSpace::Definite(height),
+            };
+            self.taffy
+                .compute_layout_with_measure(node, space, measure)
+                .expect("layout cannot fail");
+            // Laid out as a root, the node was put at the origin. Its place
+            // in its parent has not changed, so keep the one on record.
+            self.store(node, (0.0, 0.0), false);
+        }
+        !dirty.is_empty()
+    }
+
+    /// Copies Taffy's results for `node` and everything below it into the
+    /// placements on record, rounded to whole pixels. `origin` is the
+    /// unrounded position of the node's parent relative to the root; rounding
+    /// absolute edges keeps neighbours flush. With `with_position` unset, the
+    /// node itself keeps the position on record and only its size is copied.
+    fn store(&mut self, node: NodeId, origin: (f32, f32), with_position: bool) {
+        let layout = self.taffy.unrounded_layout(node);
+        let (location, mut size) = (layout.location, layout.size);
+        let info = self.info_mut(node);
+        if !with_position && let Some((width, height)) = info.fixed {
+            // Taffy sizes a childless root by its content. The node's real
+            // size is the fixed one it has inside its parent.
+            size = Size { width, height };
+        }
+        if with_position {
+            info.absolute = (origin.0 + location.x, origin.1 + location.y);
+            info.placement.x = info.absolute.0.round() - origin.0.round();
+            info.placement.y = info.absolute.1.round() - origin.1.round();
+        }
+        let (x, y) = info.absolute;
+        info.placement.width = (x + size.width).round() - x.round();
+        info.placement.height = (y + size.height).round() - y.round();
+        for at in 0..self.taffy.child_count(node) {
+            let child = self
+                .taffy
+                .child_at_index(node, at)
+                .expect("index is below the child count");
+            self.store(child, (x, y), true);
+        }
+    }
+
+    /// Where the last [`LayoutTree::compute`] that reached this node placed it.
+    pub fn placement(&self, id: LayoutId) -> Placement {
+        self.info(id.0).placement
     }
 
     pub fn len(&self) -> usize {
@@ -313,5 +455,230 @@ mod tests {
         tree.remove(b);
         tree.compute(root, 100.0, 100.0);
         assert_eq!((tree.placement(a).y, tree.len()), (0.0, 2));
+    }
+
+    // ---- Incremental layout must agree with laying everything out afresh.
+
+    #[derive(Clone)]
+    struct Model {
+        style: LayoutStyle,
+        intrinsic: Option<(f32, f32)>,
+        children: Vec<usize>,
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    fn random_style(rng: &mut Rng) -> LayoutStyle {
+        let dim = |rng: &mut Rng| match rng.below(3) {
+            0 => Dim::Auto,
+            _ => Dim::Px(10.0 + rng.below(8) as f32 * 7.5),
+        };
+        LayoutStyle {
+            width: dim(rng),
+            height: dim(rng),
+            direction: if rng.below(2) == 0 {
+                Direction::Row
+            } else {
+                Direction::Column
+            },
+            padding: (rng.below(3) as f32, rng.below(3) as f32),
+            scroll: false,
+        }
+    }
+
+    fn random_intrinsic(rng: &mut Rng) -> Option<(f32, f32)> {
+        Some((5.0 + rng.below(40) as f32 * 1.3, 15.6))
+    }
+
+    /// Builds a layout tree for the model from nothing; returns each model
+    /// node's layout id.
+    fn build(models: &[Model], node: usize, tree: &mut LayoutTree, ids: &mut Vec<Option<LayoutId>>) -> LayoutId {
+        let id = tree.create(&models[node].style);
+        if models[node].children.is_empty() {
+            tree.set_intrinsic(id, models[node].intrinsic);
+        }
+        let children: Vec<LayoutId> = models[node]
+            .children
+            .iter()
+            .map(|&c| build(models, c, tree, ids))
+            .collect();
+        tree.set_children(id, &children);
+        ids[node] = Some(id);
+        id
+    }
+
+    fn reachable(models: &[Model], node: usize, out: &mut Vec<usize>) {
+        out.push(node);
+        for &child in &models[node].children {
+            reachable(models, child, out);
+        }
+    }
+
+    #[test]
+    fn random_edits_give_the_same_placements_as_a_fresh_layout() {
+        for seed in 0..30 {
+            let mut rng = Rng(seed);
+            // Node 0 is the root; it fills the window.
+            let mut models = vec![Model {
+                style: LayoutStyle {
+                    width: Dim::Fill,
+                    height: Dim::Fill,
+                    ..LayoutStyle::default()
+                },
+                intrinsic: None,
+                children: Vec::new(),
+            }];
+            for _ in 0..40 {
+                let mut live = Vec::new();
+                reachable(&models, 0, &mut live);
+                let parent = live[rng.below(live.len())];
+                models.push(Model {
+                    style: random_style(&mut rng),
+                    intrinsic: random_intrinsic(&mut rng),
+                    children: Vec::new(),
+                });
+                let child = models.len() - 1;
+                models[parent].children.push(child);
+            }
+
+            let mut tree = LayoutTree::new();
+            let mut ids = vec![None; models.len()];
+            let root = build(&models, 0, &mut tree, &mut ids);
+            tree.compute(root, 300.0, 200.0);
+
+            for step in 0..200 {
+                let mut live = Vec::new();
+                reachable(&models, 0, &mut live);
+                let node = live[rng.below(live.len())];
+                let id = ids[node].unwrap();
+                match rng.below(6) {
+                    // A leaf's content changes size.
+                    0 | 1 if models[node].children.is_empty() => {
+                        models[node].intrinsic = random_intrinsic(&mut rng);
+                        tree.set_intrinsic(id, models[node].intrinsic);
+                    }
+                    // A node is restyled.
+                    2 if node != 0 => {
+                        models[node].style = random_style(&mut rng);
+                        tree.set_style(id, &models[node].style);
+                    }
+                    // Children change order.
+                    3 if models[node].children.len() > 1 => {
+                        models[node].children.rotate_left(1);
+                        let children: Vec<LayoutId> = models[node].children.iter().map(|&c| ids[c].unwrap()).collect();
+                        tree.set_children(id, &children);
+                    }
+                    // A new leaf is added.
+                    4 => {
+                        models.push(Model {
+                            style: random_style(&mut rng),
+                            intrinsic: random_intrinsic(&mut rng),
+                            children: Vec::new(),
+                        });
+                        let child = models.len() - 1;
+                        let child_id = tree.create(&models[child].style);
+                        tree.set_intrinsic(child_id, models[child].intrinsic);
+                        ids.push(Some(child_id));
+                        models[node].children.push(child);
+                        // A node with children has no content of its own.
+                        tree.set_intrinsic(id, None);
+                        let children: Vec<LayoutId> = models[node].children.iter().map(|&c| ids[c].unwrap()).collect();
+                        tree.set_children(id, &children);
+                    }
+                    // A leaf is removed.
+                    5 if node != 0 && models[node].children.is_empty() => {
+                        let parent = (0..models.len()).find(|&p| models[p].children.contains(&node)).unwrap();
+                        models[parent].children.retain(|&c| c != node);
+                        let children: Vec<LayoutId> =
+                            models[parent].children.iter().map(|&c| ids[c].unwrap()).collect();
+                        tree.set_children(ids[parent].unwrap(), &children);
+                        tree.remove(id);
+                        ids[node] = None;
+                        if models[parent].children.is_empty() {
+                            tree.set_intrinsic(ids[parent].unwrap(), models[parent].intrinsic);
+                        }
+                    }
+                    _ => {}
+                }
+                // Sometimes the window changes size too.
+                let (width, height) = if rng.below(10) == 0 {
+                    (260.0, 180.0)
+                } else {
+                    (300.0, 200.0)
+                };
+                tree.compute(root, width, height);
+
+                let mut fresh = LayoutTree::new();
+                let mut fresh_ids = vec![None; models.len()];
+                let fresh_root = build(&models, 0, &mut fresh, &mut fresh_ids);
+                fresh.compute(fresh_root, width, height);
+                let mut live = Vec::new();
+                reachable(&models, 0, &mut live);
+                for node in live {
+                    assert_eq!(
+                        tree.placement(ids[node].unwrap()),
+                        fresh.placement(fresh_ids[node].unwrap()),
+                        "seed {seed} step {step} node {node}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_inside_a_fixed_size_node_is_laid_out_without_the_rest() {
+        let mut tree = LayoutTree::new();
+        let root = tree.create(&LayoutStyle {
+            width: Dim::Fill,
+            height: Dim::Fill,
+            ..LayoutStyle::default()
+        });
+        let mut texts = Vec::new();
+        let rows: Vec<LayoutId> = (0..50)
+            .map(|_| {
+                let cell = tree.create(&LayoutStyle {
+                    padding: (4.0, 0.0),
+                    ..px(100.0, 20.0)
+                });
+                let text = tree.create(&LayoutStyle::default());
+                tree.set_intrinsic(text, Some((30.0, 16.0)));
+                tree.set_children(cell, &[text]);
+                texts.push(text);
+                cell
+            })
+            .collect();
+        tree.set_children(root, &rows);
+        assert!(tree.compute(root, 400.0, 2000.0));
+        assert!(
+            !tree.compute(root, 400.0, 2000.0),
+            "nothing changed, so nothing is laid out"
+        );
+
+        tree.set_intrinsic(texts[20], Some((55.0, 16.0)));
+        assert!(!tree.dirty_root, "the change stops at the fixed-size cell");
+        assert_eq!(tree.dirty, [rows[20].0]);
+        assert!(tree.compute(root, 400.0, 2000.0));
+        assert_eq!(at(&tree, texts[20]), (4.0, 0.0, 55.0, 16.0));
+        assert_eq!(
+            at(&tree, rows[20]),
+            (0.0, 400.0, 100.0, 20.0),
+            "the cell stays where it was"
+        );
+
+        // A change with no fixed-size node above it reaches the root.
+        tree.set_style(rows[3], &px(100.0, 30.0));
+        assert!(tree.dirty_root);
+        tree.compute(root, 400.0, 2000.0);
+        assert_eq!(at(&tree, rows[20]), (0.0, 410.0, 100.0, 20.0));
     }
 }
