@@ -35,29 +35,38 @@ pub(crate) enum Kind<S> {
     Scope(ScopeEl<S>),
 }
 
-/// The values a scope's view depends on besides the signals it reads,
-/// compared to decide whether an existing scope must run again.
-pub(crate) trait Deps: Any {
-    fn same(&self, other: &dyn Any) -> bool;
-    fn as_any(&self) -> &dyn Any;
+/// A candidate boundary: the values its view depends on besides signals,
+/// and the view. One allocation holds both; a profile of `coarse` mode showed
+/// about half of the build stage in the allocator, and a candidate per cell
+/// used to cost two allocations.
+pub(crate) trait ScopeObj<S> {
+    fn deps(&self) -> &dyn Any;
+    /// Whether `other` depends on equal values, so that an existing scope
+    /// need not run again for it.
+    fn same_deps(&self, other: &dyn ScopeObj<S>) -> bool;
+    fn view(&self, rt: &mut Runtime) -> El<S>;
 }
 
-impl<D: PartialEq + 'static> Deps for D {
-    fn same(&self, other: &dyn Any) -> bool {
-        other.downcast_ref::<D>() == Some(self)
+struct ScopeDef<D, F> {
+    deps: D,
+    view: F,
+}
+
+impl<S, D: PartialEq + 'static, F: Fn(&mut Runtime, &D) -> El<S>> ScopeObj<S> for ScopeDef<D, F> {
+    fn deps(&self) -> &dyn Any {
+        &self.deps
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
+    fn same_deps(&self, other: &dyn ScopeObj<S>) -> bool {
+        other.deps().downcast_ref::<D>() == Some(&self.deps)
+    }
+
+    fn view(&self, rt: &mut Runtime) -> El<S> {
+        (self.view)(rt, &self.deps)
     }
 }
 
-pub(crate) type ScopeView<S> = Rc<dyn Fn(&mut Runtime, &dyn Any) -> El<S>>;
-
-pub(crate) struct ScopeEl<S> {
-    pub deps: Box<dyn Deps>,
-    pub view: ScopeView<S>,
-}
+pub(crate) type ScopeEl<S> = Box<dyn ScopeObj<S>>;
 
 /// One element: part of the short-lived description of the screen.
 pub struct El<S> {
@@ -134,17 +143,8 @@ pub fn scroll<S>(child: El<S>) -> El<S> {
 /// So `view` must depend on nothing but `deps` and signals. It must return an
 /// ordinary element, not another `scope`, and styling or handlers go on that
 /// element: builder methods called on the result of `scope` have no effect.
-pub fn scope<S, D: PartialEq + 'static>(deps: D, view: impl Fn(&mut Runtime, &D) -> El<S> + 'static) -> El<S> {
-    let view: ScopeView<S> = Rc::new(move |rt: &mut Runtime, deps: &dyn Any| {
-        view(rt, deps.downcast_ref::<D>().expect("a scope's deps keep their type"))
-    });
-    element(
-        Kind::Scope(ScopeEl {
-            deps: Box::new(deps),
-            view,
-        }),
-        Direction::Column,
-    )
+pub fn scope<S: 'static, D: PartialEq + 'static>(deps: D, view: impl Fn(&mut Runtime, &D) -> El<S> + 'static) -> El<S> {
+    element(Kind::Scope(Box::new(ScopeDef { deps, view })), Direction::Column)
 }
 
 impl<S> El<S> {

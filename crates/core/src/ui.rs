@@ -6,7 +6,7 @@ use std::rc::Rc;
 use layout::{LayoutId, LayoutTree};
 use render::{Color, Rect, Scene, TextLayout, TextSystem};
 
-use crate::element::{Deps, El, Handler, Kind, ScopeView, ScrollHandler, Style};
+use crate::element::{El, Handler, Kind, ScopeEl, ScrollHandler, Style};
 use crate::reactive::{Runtime, ScopeId};
 
 /// Pixels one wheel line scrolls a [`crate::scroll`] element. The same as Iced.
@@ -46,8 +46,7 @@ enum NodeKind {
 /// A split boundary, kept on the node its view produced.
 struct ScopeData<S> {
     id: ScopeId,
-    deps: Box<dyn Deps>,
-    view: ScopeView<S>,
+    def: ScopeEl<S>,
 }
 
 struct Node<S> {
@@ -254,7 +253,7 @@ impl<S: 'static> Ui<S> {
     fn rerun(&mut self, node: NodeId, cx: &mut Cx<'_>) {
         let data = self.node_mut(node).scope.take().expect("a scope lives on this node");
         let (key, parent) = (self.node(node).key, self.node(node).parent);
-        let el = cx.rt.run(data.id, |rt| (data.view)(rt, data.deps.as_any()));
+        let el = cx.rt.run(data.id, |rt| data.def.view(rt));
         self.stats.scopes_run += 1;
         let now = self.patch(node, el, key, cx);
         self.scope_nodes.insert(data.id, now);
@@ -284,20 +283,16 @@ impl<S: 'static> Ui<S> {
             Kind::Scope(scope) => {
                 return match self.mode {
                     Mode::Coarse => {
-                        let inner = (scope.view)(cx.rt, scope.deps.as_any());
+                        let inner = scope.view(cx.rt);
                         self.create(inner, key, cx)
                     }
                     Mode::Fine => {
                         let id = cx.rt.create_scope();
-                        let inner = cx.rt.run(id, |rt| (scope.view)(rt, scope.deps.as_any()));
+                        let inner = cx.rt.run(id, |rt| scope.view(rt));
                         self.stats.scopes_run += 1;
                         let node = self.create(inner, key, cx);
                         debug_assert!(self.node(node).scope.is_none(), "a scope's view returned another scope");
-                        self.node_mut(node).scope = Some(ScopeData {
-                            id,
-                            deps: scope.deps,
-                            view: scope.view,
-                        });
+                        self.node_mut(node).scope = Some(ScopeData { id, def: scope });
                         self.scope_nodes.insert(id, node);
                         node
                     }
@@ -395,7 +390,7 @@ impl<S: 'static> Ui<S> {
     fn patch(&mut self, id: NodeId, el: El<S>, key: Option<u64>, cx: &mut Cx<'_>) -> NodeId {
         let el = match el.kind {
             Kind::Scope(scope) if self.mode == Mode::Coarse => {
-                let inner = (scope.view)(cx.rt, scope.deps.as_any());
+                let inner = scope.view(cx.rt);
                 return self.patch(id, inner, key, cx);
             }
             Kind::Scope(scope) => {
@@ -411,7 +406,7 @@ impl<S: 'static> Ui<S> {
                         cx,
                     );
                 };
-                if data.deps.same(scope.deps.as_any()) && !cx.rt.is_dirty(data.id) {
+                if data.def.same_deps(&*scope) && !cx.rt.is_dirty(data.id) {
                     // Nothing this scope depends on changed: leave its whole
                     // subtree as it is.
                     let node = self.node_mut(id);
@@ -419,9 +414,8 @@ impl<S: 'static> Ui<S> {
                     node.scope = Some(data);
                     return id;
                 }
-                data.deps = scope.deps;
-                data.view = scope.view;
-                let inner = cx.rt.run(data.id, |rt| (data.view)(rt, data.deps.as_any()));
+                data.def = scope;
+                let inner = cx.rt.run(data.id, |rt| data.def.view(rt));
                 self.stats.scopes_run += 1;
                 let now = self.patch(id, inner, key, cx);
                 self.scope_nodes.insert(data.id, now);

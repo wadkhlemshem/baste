@@ -202,7 +202,14 @@ M3 results (commit `2fcc7ac`, CPU-only p50 at 3,000 rows unless stated):
 
 To do:
 
-- **Profile `coarse`.** Its build stage with every row built is about 10 ms against M1's 5.2 ms, and 24 ms on sort. Nothing has been profiled; the suspects are creating a candidate element per cell (a boxed `deps` and an `Rc` closure each), signal reads, and, for sort, redoing every subscription when reads come in a new order. Find out where the time goes before changing anything.
+- (Done) **Profile `coarse`.** A sample of the full-grid hover showed about half of the main thread's time in `malloc` and `free`, and about 5% in signal and selector reads. Each cell cost five allocations per rebuild against M1's three: the cell's child list and two handlers as before, plus a boxed `deps` and an `Rc` view for its candidate. Holding `deps` and view in one allocation took the build stage from 9.9 ms to 8.6 ms in a three-run pass. The rest of the gap to M1's 5.2 ms is one allocation per candidate and the allocations elements already had; removing those would mean allocating elements from a per-frame arena, which has not been tried.
+
+M4 (adaptive controller), phase 0 in progress:
+
+- The crossover is at about 21,000 changed cells of 36,000 (three-run pass, every row built): `coarse` costs about 9 ms per frame plus about 1 microsecond per changed cell, `fine` about 0.2 ms plus about 1.4 microseconds per changed cell.
+- `fine` is at worst 18% slower than `coarse` (every cell changed); `coarse` is at worst about 50x slower than `fine`. So "always `fine`" is within 18% of the best mode everywhere measured, and the controller's possible gain on this app is small unless an intermediate granularity or another workload changes that.
+- Phase 0, approved: profile `coarse` (done); add a test-only mode that splits candidates down to a nesting depth; define the mixed workload; run all fixed configurations as results of record; then report before designing the controller.
+- The exit margin for M4 is open: the user asked for better separation between the modes than a 10% bar gives.
 
 Findings recorded, not acted on:
 
