@@ -95,7 +95,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
-- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (built, runs of record pending; see "Iced dashboard"), the arena spike, then the question of whether M4b (the controller) is still worth building.
+- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (done, results of record at `bb63580`; see "Iced dashboard"), the arena spike, then the question of whether M4b (the controller) is still worth building.
 
 ## 7. Working rules for Claude Code
 
@@ -254,7 +254,7 @@ M4a results (commit `7779bba`, two passes of five runs, CPU-only p50, mean of th
 - All five configurations draw identical pixels after every frame of every workload at 300 rows (a test of about 100 seconds).
 - After this milestone: an Iced version of the dashboard in our harness, as the external reference (the user asked for it; order left to Claude).
 
-Iced dashboard (approved; built, runs of record pending):
+Iced dashboard (done):
 
 - `apps/dashboard-iced` shows the same `dash_spec::Model` and runs the same 20 workloads through a headless driver adapted from the Iced spreadsheet's. It is written as an ordinary Iced app: every message rebuilds the whole view.
 - Agreed with the user: every order row is built in a plain keyed column, with no lazy or virtual list, so both sides do the same work.
@@ -262,7 +262,19 @@ Iced dashboard (approved; built, runs of record pending):
 - The driver sets the same font family as the engine's dashboard, by the same rule.
 - An Iced trap: a widget whose width or height is fixed at zero is dropped from its row or column, so a spacer must leave the other dimension unset.
 - Exit check: the nine layout checks pass at all four sizes (met); the Iced app goes through the same model states as the engine's on every workload (met, compared after every frame at 300 rows); results of record at the four sizes with a table against the engine's `split3` and `coarse`. No speed bar.
-- First single-run look at 3,000 rows, not of record: Iced takes 7x to 70x `split3`'s CPU time on small updates (live values 7.9 against 0.11 ms, hover 2.2 against 0.10 ms), about the same on full rebuilds (page switch to overview 76 against 72 ms), and less on resize (10 against 17 ms) and on a search that hides every order (6.7 against 11.7 ms).
+
+Iced dashboard results (commit `bb63580`; Iced, `split3` and `coarse` in one session, two passes of five runs, CPU-only p50, mean of the passes):
+
+- Pass agreement: 238 of 240 medians within 5%. The two misses are Iced at 30 rows (scroll 0.152 against 0.134 ms, mixed total 137 against 130 ms).
+- The engine's numbers repeat those at `7779bba` (mixed total at 3,000 rows, `split3`: 1,289 against 1,285 ms).
+- At 3,000 rows Iced takes 7x to 76x `split3`'s CPU time on small updates: live values 7.7 against 0.10 ms, compare switch 9.0 against 0.13, hover 2.2 against 0.10, scroll 1.7 against 0.12, menu 9.0 against 1.3. A small update on Iced costs about 2 ms of view, 2 ms of diff and layout, 1 ms of paint and 1 to 2 ms of event handling, all proportional to row count.
+- Iced takes 1.5x to 2.1x `coarse`'s CPU time on the same small updates, and 23x on hover, where `coarse` rebuilds nothing.
+- Sort and filter: Iced 53 to 69 ms against `split3`'s 5.7 to 20 ms. Iced's keyed column re-lays out every row's text when rows move, so a sort costs as much as building the page.
+- Building the page is level: page switch to overview 74 against 69 ms, search restoring every order 64 against 61 ms, first frame 78 against 76 ms. The messages page is not: 145 against 39 ms.
+- **The engine loses on two workloads at every size from 300 rows:** resize of the overview (16.2 against 9.9 ms at 3,000 rows) and a search that hides every order (10.7 against 6.3 ms).
+- Mixed session, total CPU per run: Iced 4,126 ms, `coarse` 1,839, `split3` 1,289 at 3,000 rows; Iced 134, `coarse` 72, `split3` 66 at 30 rows.
+- **On the full frame time the engine's lead is smaller, and at 30 rows Iced is ahead.** The engine waits about 1.2 ms for the GPU on every frame against Iced's 0.6 to 0.9 ms, so a hover frame at 30 rows takes 0.96 ms on the engine and 0.73 ms on Iced. This is the earlier "GPU wait is longer than Iced's" finding, now about 0.5 ms and larger than the engine's whole CPU time on small updates.
+- Iced retains 1.7 kB per element against the engine's 3.0 kB, and tears down in 3.9 against 8.5 ms at 3,000 rows.
 
 Findings recorded, not acted on:
 

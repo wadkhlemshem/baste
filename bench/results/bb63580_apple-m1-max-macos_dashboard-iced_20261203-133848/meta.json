@@ -1,0 +1,27 @@
+{
+  "commit": "bb63580",
+  "dirty": false,
+  "app": "dashboard",
+  "mode": "dashboard-iced",
+  "machine": {
+    "cpu": "Apple M1 Max",
+    "os": "macos",
+    "arch": "aarch64",
+    "gpu": "Apple M1 Max (Metal)"
+  },
+  "utc": "20261203-133848",
+  "rows": 30,
+  "runs": 5,
+  "filter": null,
+  "fanouts": [],
+  "lifecycle": [
+    {
+      "grid": "dash",
+      "cells": 558,
+      "first_frame_ms": 14.516584,
+      "teardown_ms": 0.054375,
+      "retained_bytes_per_cell": 1801.15770609319,
+      "peak_bytes_per_cell": 2295.6236559139784
+    }
+  ]
+}
