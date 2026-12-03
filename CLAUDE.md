@@ -95,7 +95,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
-- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (done, results of record at `bb63580`; see "Iced dashboard"), the arena spike, then the question of whether M4b (the controller) is still worth building.
+- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (done, results of record at `bb63580`; see "Iced dashboard"), the GPU wait (done, results of record at `5edf788`; see "GPU wait"), the arena spike, then the question of whether M4b (the controller) is still worth building.
 
 ## 7. Working rules for Claude Code
 
@@ -276,14 +276,24 @@ Iced dashboard results (commit `bb63580`; Iced, `split3` and `coarse` in one ses
 - **On the full frame time the engine's lead is smaller, and at 30 rows Iced is ahead.** The engine waits about 1.2 ms for the GPU on every frame against Iced's 0.6 to 0.9 ms, so a hover frame at 30 rows takes 0.96 ms on the engine and 0.73 ms on Iced. This is the earlier "GPU wait is longer than Iced's" finding, now about 0.5 ms and larger than the engine's whole CPU time on small updates.
 - Iced retains 1.7 kB per element against the engine's 3.0 kB, and tears down in 3.9 against 8.5 ms at 3,000 rows.
 
-GPU wait (shader change made, runs of record pending):
+GPU wait (done):
 
 - The user chose to look at the engine's GPU wait before the arena spike, since it had become the largest part of a small update's frame.
 - Measured on the dashboard at 30 rows by removing parts of the scene: an empty frame waits 0.37 ms, text adds nothing, and the large rectangles (window and page backgrounds, cards, shadows) add about 0.7 ms. With the fragment shader returning a flat colour the wait was 0.53 ms, so the cost was the per-fragment distance maths over large fills, not the amount of fill.
 - Two changes to `shader.wgsl`, both byte-identical in output to the old shader on every frame of every dashboard workload (2,298 frames) and on 1,648 spreadsheet frames: fragments well inside a rectangle or a shadow return the fill colour before any distance maths; and upright instances are cut to their clip rectangle in the vertex stage, so only turned ones test the clip per fragment and nothing is discarded.
-- Single-run look, not of record: the wait on a dashboard hover frame goes from 1.18 to about 0.75 ms (Iced 0.56 ms at 30 rows, 0.85 ms at 3,000), and the full frame from 1.28 to 0.86 ms. What remains above Iced has not been traced.
+
+GPU wait results (commit `5edf788`, two passes of five runs; dashboard `split3` and `coarse` at the four sizes against `bb63580`, spreadsheet `fine` and `split2` at 3,000 rows against `f335a89`):
+
+- Pass agreement on CPU-only medians: 215 of 216 within 5% (the miss is `split3` menu open at 30 rows, 0.121 against 0.114 ms). On the full frame 19 of 216 differ by more than 5%, all of it the GPU wait landing one step (about 0.14 ms) higher or lower in one pass; figures for the wait below are good to about 0.1 ms.
+- The dashboard's GPU wait fell on every workload at every size, by 0.43 ms at the median: `split3`'s median wait is 0.74 ms at 30 rows (1.18 before; Iced 0.56) and 0.91 ms at 3,000 rows (1.24 before; Iced 0.90). CPU time is unchanged (0.96x to 1.02x, median 1.00x).
+- A hover frame in `split3` now takes 0.84 ms at 30 rows (1.27 before; Iced 0.74) and 0.79 ms at 3,000 rows (Iced 3.08).
+- On the full frame, `split3` is ahead of Iced on 7 of 19 workloads at 30 rows (2 before), 14 at 300 (10 before), 16 at 1,000 (14 before) and 16 at 3,000 (unchanged). At 1,000 and 3,000 rows the three it loses are the two resizes and the search that hides every order, on CPU time.
+- On the spreadsheet the wait fell by about 0.05 ms (0.60 to 0.54 ms on light frames): its fills are small cells, so there was little to gain.
+- **What remains:** at 30 and 300 rows the engine still waits about 0.18 ms longer than Iced (0.74 against 0.56 ms); at 1,000 and 3,000 rows the waits are level. Not traced.
 
 Findings recorded, not acted on:
+
+- **The spreadsheet's full-grid rebuilds are slower than at `f335a89`,** seen in the runs at `5edf788` and not caused by the shader change (a single run with the old shader gave the same times). With every row built, `split2`: sheet switch 34.6 to 42.5 ms CPU, all-dependents edit 42.7 to 50.9 ms, mixed total 1,025 to 1,119 ms; `fine` the same shape (mixed 1,053 to 1,143 ms). Build went from 17.2 to 20.7 ms and layout from about 17.5 to 22 ms per rebuild, and retained memory from 5.0 to 5.7 kB per cell. Small updates and the virtualized grid are level or slightly faster. The 16 commits between are the dashboard's engine features; which of them costs this has not been looked at.
 
 - After M3, inserting or deleting a row with every row built still spends about 9 ms in layout at 3,000 rows (38 ms CPU at 10,000 rows in a single run), sort 3.3 to 4.5 ms, and resize 15 ms.
 - After M3, retained memory per cell with every row built is 5.0 kB in `coarse` and 5.2 kB in `fine`, and tearing the full grid down takes 11.6 ms and 26.9 ms.
@@ -295,6 +305,6 @@ Findings recorded, not acted on:
 - `fine` hover build time with every row built grows from 0.001 ms at 300 rows to 0.003 ms at 3,000 and stays there at 10,000.
 - Resize with every row built: engine 1.54× Iced's CPU time (layout). M3 covers incremental layout.
 - Retained memory per cell with every row built: engine 4.4 kB, Iced 2.4 kB.
-- The engine's GPU wait is about 0.1 ms longer than Iced's on light frames; cause unknown.
+- The engine's GPU wait on the dashboard is about 0.18 ms longer than Iced's at 30 and 300 rows after the shader change (see "GPU wait results"); cause unknown.
 - With every row built, hover spends 5.2 ms in build and 3.8 ms in layout. Virtualized, build is 0.07 ms, so `fine` mode can only show a difference on the full grid until M3.
 - (Resolved in M3) Hit-testing scanned a container's children linearly.
