@@ -236,6 +236,9 @@ M4a (dashboard port), in progress:
 - Each direction of a toggle is its own workload (the author pools them and flags that as a flaw).
 - Left out, agreed: the `list` scenario (virtual list), touchpad glide and fling, and any comparison with the author's published numbers.
 - Exit check: the nine layout checks pass at every size in every configuration; all configurations draw identical pixels on every workload; results of record for every fixed configuration at the four sizes, with a table of the best configuration per workload. No speed bar.
+- Runs at `41c97f8` (three passes, kept untracked in `bench/results/`, **not yet of record**): the passes disagree by more than 5% on about a third of the workload medians, whole jobs at a time, while a virtual machine and a browser were intermittently busy on the machine. Waiting on the user for a quieter machine or a changed agreement rule.
+- Provisional result, taking the lowest of the three passes: `split3` (everything split except the cells of an order row) is within 8% of the best configuration on every workload at every size. `fine` is up to 17% behind (search hiding orders), `split2` up to 1.9x (sort), `split1` up to 35x (compare switch) and `coarse` up to 43x (live values), all at 3,000 rows. Page switches, search restore and resize are within about 5% across configurations. So the dashboard, like the spreadsheet, does not yet show a workload where one fixed configuration loses.
+- The layout checks pass at 30, 300, 1,000 and 3,000 rows in all five configurations (`8aeefed`).
 - After this milestone: an Iced version of the dashboard in our harness, as the external reference (the user asked for it; order left to Claude).
 
 Findings recorded, not acted on:
