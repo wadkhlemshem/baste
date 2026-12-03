@@ -102,6 +102,10 @@ struct Info {
     placement: Placement,
     /// The node is in the list of fixed-size nodes to lay out again.
     queued: bool,
+    /// The layout pass that last found no queued fixed-size node at or above
+    /// this one. Many queued nodes share their ancestors, and this lets each
+    /// ancestor be looked at once per pass.
+    clear_in: u32,
     /// The node's unrounded position relative to the root. Rounding works on
     /// these, so that a node laid out by itself rounds as it would in a
     /// layout of the whole tree.
@@ -136,6 +140,9 @@ pub struct LayoutTree {
     dirty_root: bool,
     /// The root and space of the last compute.
     last: Option<(NodeId, f32, f32)>,
+    /// Counts the computes that laid out queued nodes. Never zero once one
+    /// has run, so a new node's `clear_in` matches no pass.
+    pass: u32,
 }
 
 impl Default for LayoutTree {
@@ -278,6 +285,7 @@ impl LayoutTree {
             dirty: Vec::new(),
             dirty_root: true,
             last: None,
+            pass: 0,
         }
     }
 
@@ -399,6 +407,34 @@ impl LayoutTree {
         self.invalidate(Some(id.0));
     }
 
+    /// Whether a queued fixed-size node lies above `node`.
+    fn is_inside_a_queued_node(&mut self, node: NodeId) -> bool {
+        let pass = self.pass;
+        let mut above = self.taffy.parent(node);
+        let mut inside = false;
+        while let Some(ancestor) = above {
+            let info = self.info(ancestor);
+            if info.clear_in == pass {
+                break;
+            }
+            if info.queued && info.fixed.is_some() {
+                inside = true;
+                break;
+            }
+            above = self.taffy.parent(ancestor);
+        }
+        if !inside {
+            // Everything from here up to where the walk stopped is clear.
+            let mut next = self.taffy.parent(node);
+            while next != above {
+                let ancestor = next.expect("the walk above passed this node");
+                self.info_mut(ancestor).clear_in = pass;
+                next = self.taffy.parent(ancestor);
+            }
+        }
+        inside
+    }
+
     /// Lays out what changed since the last call, in a space of the given
     /// size under `root`. Returns whether any node was laid out.
     pub fn compute(&mut self, root: LayoutId, width: f32, height: f32) -> bool {
@@ -434,20 +470,13 @@ impl LayoutTree {
         // is still due to be laid out again, which an outer node laid out
         // earlier in this pass no longer is.
         let queued = std::mem::take(&mut self.dirty);
-        let outermost: Vec<NodeId> = queued
-            .iter()
-            .copied()
-            .filter(|&node| {
-                let mut above = self.taffy.get_node_context(node).and_then(|_| self.taffy.parent(node));
-                while let Some(ancestor) = above {
-                    if self.info(ancestor).queued && self.info(ancestor).fixed.is_some() {
-                        return false;
-                    }
-                    above = self.taffy.parent(ancestor);
-                }
-                true
-            })
-            .collect();
+        self.pass = self.pass.wrapping_add(1).max(1);
+        let mut outermost = Vec::with_capacity(queued.len());
+        for &node in &queued {
+            if self.taffy.get_node_context(node).is_some() && !self.is_inside_a_queued_node(node) {
+                outermost.push(node);
+            }
+        }
         for node in queued {
             if let Some(info) = self.taffy.get_node_context_mut(node) {
                 info.queued = false;
