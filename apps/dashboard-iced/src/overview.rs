@@ -4,7 +4,7 @@
 use dash_spec::Model;
 use dash_spec::spec::{self, Status};
 use iced::widget::{column, container, keyed_column, pin, row, space, stack, text};
-use iced::{Border, Bottom, Center, Color, Fill, Padding, Right, border};
+use iced::{Border, Bottom, Center, Fill, Padding, Right, border};
 
 use crate::parts::{
     BOLD, E, SEMIBOLD, across, avatar, block, c, card_style, filled, gap, hoverable, label, pill, pressable,

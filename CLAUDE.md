@@ -276,6 +276,13 @@ Iced dashboard results (commit `bb63580`; Iced, `split3` and `coarse` in one ses
 - **On the full frame time the engine's lead is smaller, and at 30 rows Iced is ahead.** The engine waits about 1.2 ms for the GPU on every frame against Iced's 0.6 to 0.9 ms, so a hover frame at 30 rows takes 0.96 ms on the engine and 0.73 ms on Iced. This is the earlier "GPU wait is longer than Iced's" finding, now about 0.5 ms and larger than the engine's whole CPU time on small updates.
 - Iced retains 1.7 kB per element against the engine's 3.0 kB, and tears down in 3.9 against 8.5 ms at 3,000 rows.
 
+GPU wait (shader change made, runs of record pending):
+
+- The user chose to look at the engine's GPU wait before the arena spike, since it had become the largest part of a small update's frame.
+- Measured on the dashboard at 30 rows by removing parts of the scene: an empty frame waits 0.37 ms, text adds nothing, and the large rectangles (window and page backgrounds, cards, shadows) add about 0.7 ms. With the fragment shader returning a flat colour the wait was 0.53 ms, so the cost was the per-fragment distance maths over large fills, not the amount of fill.
+- Two changes to `shader.wgsl`, both byte-identical in output to the old shader on every frame of every dashboard workload (2,298 frames) and on 1,648 spreadsheet frames: fragments well inside a rectangle or a shadow return the fill colour before any distance maths; and upright instances are cut to their clip rectangle in the vertex stage, so only turned ones test the clip per fragment and nothing is discarded.
+- Single-run look, not of record: the wait on a dashboard hover frame goes from 1.18 to about 0.75 ms (Iced 0.56 ms at 30 rows, 0.85 ms at 3,000), and the full frame from 1.28 to 0.86 ms. What remains above Iced has not been traced.
+
 Findings recorded, not acted on:
 
 - After M3, inserting or deleting a row with every row built still spends about 9 ms in layout at 3,000 rows (38 ms CPU at 10,000 rows in a single run), sort 3.3 to 4.5 ms, and resize 15 ms.
