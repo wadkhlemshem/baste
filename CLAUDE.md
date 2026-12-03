@@ -95,7 +95,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
-- **M4a, dashboard port: approved, in progress.** The controller becomes M4b. See "M4a".
+- **M4a, dashboard port: built and measured, awaiting acceptance.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). The controller becomes M4b.
 
 ## 7. Working rules for Claude Code
 
@@ -227,7 +227,7 @@ M4a (dashboard port), in progress:
 
 - The app is the `app` scenario of `github.com/zortax/gui-bench`: an analytics dashboard at 30 / 300 / 1,000 / 3,000 rows. Its spec file is copied unchanged into `crates/dash-spec/src/spec.rs` (Apache-2.0, see that crate's `NOTICE`); do not edit or reformat it.
 - `dash_spec::Model` holds the app's state and behaviour, as `sheet_spec::Model` does for the spreadsheet. Hover highlights are not model state: the engine gets its own hover styling, as a framework's built-in widgets have.
-- Done so far: spec and model; the engine features; the app, passing the author's nine layout checks and drawing identical pixels in five configurations; 20 workloads (`dash_spec::workloads`); the runner's `--app dashboard`. Still to do: the runs of record (announce first), then the Iced version.
+- Done so far: spec and model; the engine features; the app, passing the author's nine layout checks and drawing identical pixels in five configurations; 20 workloads (`dash_spec::workloads`); the runner's `--app dashboard`. Runs of record done; the Iced version is next.
 - The dashboard's candidates nest four deep: page, sidebar, top-bar parts and menu at the top; cards, the orders table, nav items and message cards below; then order rows; then cells. So `split1` to `split3` and `fine` are four distinct configurations, plus `coarse`.
 - A font finding: cosmic-text's default sans-serif family (Open Sans) is not installed on the machine of record, so each weight fell back to a different font (bold came out monospace). The dashboard's text system picks an installed family that has regular and bold (`TextSystem::use_family_with_weights`); the spreadsheet keeps the default, so its earlier results stand. An Iced dashboard will need the same family set.
 - A layout bug found and fixed here: a fixed-size node queued for layout inside another queued one lost its position after a later full layout. The spreadsheet has no nested fixed-size nodes, so its M3 results are unaffected.
@@ -236,8 +236,19 @@ M4a (dashboard port), in progress:
 - Each direction of a toggle is its own workload (the author pools them and flags that as a flaw).
 - Left out, agreed: the `list` scenario (virtual list), touchpad glide and fling, and any comparison with the author's published numbers.
 - Exit check: the nine layout checks pass at every size in every configuration; all configurations draw identical pixels on every workload; results of record for every fixed configuration at the four sizes, with a table of the best configuration per workload. No speed bar.
-- Runs at `41c97f8` (three passes, kept untracked in `bench/results/`, **not yet of record**): the passes disagree by more than 5% on about a third of the workload medians, whole jobs at a time, while a virtual machine and a browser were intermittently busy on the machine. Waiting on the user for a quieter machine or a changed agreement rule.
-- Provisional result, taking the lowest of the three passes: `split3` (everything split except the cells of an order row) is within 8% of the best configuration on every workload at every size. `fine` is up to 17% behind (search hiding orders), `split2` up to 1.9x (sort), `split1` up to 35x (compare switch) and `coarse` up to 43x (live values), all at 3,000 rows. Page switches, search restore and resize are within about 5% across configurations. So the dashboard, like the spreadsheet, does not yet show a workload where one fixed configuration loses.
+- A first set of runs at `41c97f8` was deleted: three passes disagreed by more than 5% on about a third of the medians, whole jobs at a time, while a browser and a virtual machine (Kiri.app) were intermittently busy. Before a run, check the load average and the busiest processes, not only that the user is away.
+
+M4a results (commit `7779bba`, two passes of five runs, CPU-only p50, mean of the passes):
+
+- Pass agreement: 392 of 400 medians within 5%. Of the eight misses, six differ by under 0.01 ms; the other two are `coarse` resize at 1,000 rows (5.31 against 4.95 ms) and `fine` mixed total at 30 rows (64.2 against 67.6 ms). Neither bears on a conclusion below.
+- **One fixed configuration is enough on the dashboard too.** `split3` (everything split except the cells of an order row) is within 4% of the best configuration on every workload at every size.
+- Worst case against the best configuration at 3,000 rows: `split3` 1.04x, `fine` 1.18x (search hiding orders: 12.3 against 10.4 ms), `split2` 1.89x (sort: 12.3 against 6.5 ms), `split1` 35x (compare switch: 4.4 against 0.13 ms), `coarse` 44x (live values: 4.4 against 0.10 ms).
+- Mixed session, total CPU per run at 3,000 rows: `split3` 1,285 ms, `fine` 1,323, `split2` 1,380, `split1` 1,508, `coarse` 1,836.
+- What separates the configurations is the small updates: live values, the compare switch, typing and the menu cost `coarse` 4x to 44x at 3,000 rows, growing with row count. Sort and filter cost the configurations that merge order rows about 1.9x and 1.5x.
+- Large rebuilds do not separate them: page switches, search restore and resize are within 5% across all five at every size (page switch to overview 67.7 to 70.1 ms at 3,000 rows).
+- Hover and scroll cost about 0.1 ms in every configuration, since hover is styled by the engine at paint.
+- Creation, teardown and memory differ little: first frame 76 to 79 ms, teardown 7.9 to 9.2 ms, 2,976 to 3,068 bytes retained per node at 3,000 rows.
+- So on both apps a controller could gain at most 4% to 6% over one well-chosen fixed configuration, and that configuration differs between the apps only in name (cells merged into their rows, everything else split). Whether M4b is worth building is the open question.
 - The layout checks pass at 30, 300, 1,000 and 3,000 rows in all five configurations (`8aeefed`).
 - After this milestone: an Iced version of the dashboard in our harness, as the external reference (the user asked for it; order left to Claude).
 

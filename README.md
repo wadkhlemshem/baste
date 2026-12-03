@@ -24,6 +24,7 @@ milestones and the decisions made so far.
 | M1: minimal engine, `coarse` mode (re-run everything and diff) | done |
 | M2: signals, scopes and `fine` mode (every boundary tracks its own reads) | done |
 | M3: incremental layout and paint | done |
+| M4 groundwork: fixed configurations between `coarse` and `fine` measured on the spreadsheet and on a second app, a dashboard | measured |
 | M4: adaptive controller that splits and merges boundaries from measured cost | not started |
 | M5: cheap creation and teardown | not started |
 
