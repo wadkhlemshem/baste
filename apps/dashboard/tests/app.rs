@@ -59,7 +59,7 @@ fn row_top(r: u32) -> u32 {
 fn the_layout_checks_pass_at_every_size_in_every_configuration() {
     let mut script = Script::new();
     script.frame([park()]);
-    for rows in [30, 300] {
+    for rows in [30, 300, 1000, 3000] {
         for mode in MODES {
             let driver = play(rows, mode, &script);
             for (x, y, colour) in CHECKS {
