@@ -95,7 +95,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
-- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard, the arena spike, then the question of whether M4b (the controller) is still worth building.
+- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (built, runs of record pending; see "Iced dashboard"), the arena spike, then the question of whether M4b (the controller) is still worth building.
 
 ## 7. Working rules for Claude Code
 
@@ -123,6 +123,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 | `apps/spreadsheet` | The test app on the engine: a `Store` of signals mirrored from the `Model`, a view with candidate boundaries, a headless driver and a windowed binary. |
 | `apps/dashboard` | The dashboard test app on the engine: a `Store` of signals, views for the shell and the overview, and a headless driver. |
 | `apps/spreadsheet-iced` | The test app on Iced 0.14: the external reference. |
+| `apps/dashboard-iced` | The dashboard on Iced 0.14, with a headless driver: the external reference for the dashboard. |
 | `bench` | The runner. Results go to `bench/results/<commit>_<machine>_<mode>_<UTC time>/`. |
 
 Commands:
@@ -132,7 +133,7 @@ cargo test --workspace --release      # release: the parity tests take minutes i
 cargo clippy --workspace --all-targets
 cargo fmt --all
 cargo run --release -p bench -- --mode iced|coarse|fine|split1|split2|split3 [--runs 5] [--rows 3000] [--grid virtualized|full|both] [--filter NAME[,NAME]] [--fanouts N[,N]]
-cargo run --release -p bench -- --app dashboard --mode coarse|split1|split2|split3|fine --rows 30|300|1000|3000
+cargo run --release -p bench -- --app dashboard --mode iced|coarse|split1|split2|split3|fine --rows 30|300|1000|3000
 cargo run --release -p spreadsheet [-- --fine] [-- --unvirtualized]   # the engine app in a window
 cargo run --release -p spreadsheet-iced [-- --unvirtualized]   # the Iced app in a window
 ```
@@ -252,6 +253,16 @@ M4a results (commit `7779bba`, two passes of five runs, CPU-only p50, mean of th
 - The layout checks pass at 30, 300, 1,000 and 3,000 rows in all five configurations (`8aeefed`).
 - All five configurations draw identical pixels after every frame of every workload at 300 rows (a test of about 100 seconds).
 - After this milestone: an Iced version of the dashboard in our harness, as the external reference (the user asked for it; order left to Claude).
+
+Iced dashboard (approved; built, runs of record pending):
+
+- `apps/dashboard-iced` shows the same `dash_spec::Model` and runs the same 20 workloads through a headless driver adapted from the Iced spreadsheet's. It is written as an ordinary Iced app: every message rebuilds the whole view.
+- Agreed with the user: every order row is built in a plain keyed column, with no lazy or virtual list, so both sides do the same work.
+- Differences from the engine's version, on purpose: hover highlights come from Iced buttons restyling on their own status (order rows are buttons that send a message that does nothing); the spinner is a still square, because Iced's quads cannot be rotated; pixels are not compared.
+- The driver sets the same font family as the engine's dashboard, by the same rule.
+- An Iced trap: a widget whose width or height is fixed at zero is dropped from its row or column, so a spacer must leave the other dimension unset.
+- Exit check: the nine layout checks pass at all four sizes (met); the Iced app goes through the same model states as the engine's on every workload (met, compared after every frame at 300 rows); results of record at the four sizes with a table against the engine's `split3` and `coarse`. No speed bar.
+- First single-run look at 3,000 rows, not of record: Iced takes 7x to 70x `split3`'s CPU time on small updates (live values 7.9 against 0.11 ms, hover 2.2 against 0.10 ms), about the same on full rebuilds (page switch to overview 76 against 72 ms), and less on resize (10 against 17 ms) and on a search that hides every order (6.7 against 11.7 ms).
 
 Findings recorded, not acted on:
 

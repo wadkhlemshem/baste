@@ -170,6 +170,7 @@ dependencies = [
  "clap",
  "dash-spec",
  "dashboard",
+ "dashboard-iced",
  "harness",
  "serde",
  "serde_json",
@@ -595,6 +596,19 @@ dependencies = [
  "render",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "dashboard-iced"
+version = "0.0.0"
+dependencies = [
+ "dash-spec",
+ "dashboard",
+ "harness",
+ "iced",
+ "iced_runtime",
+ "iced_wgpu",
+ "pollster",
 ]
 
 [[package]]

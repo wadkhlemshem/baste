@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, ValueEnum};
 use dashboard::DashDriver;
+use dashboard_iced::IcedDashDriver;
 use harness::{Driver, Recorder, STAGES, Sample, Script, StageLayer, Summary, alloc, percentile};
 use serde::Serialize;
 use sheet_spec::Config;
@@ -68,8 +69,7 @@ struct Args {
 enum App {
     /// The spreadsheet: the number of cells an edit changes is a parameter.
     Spreadsheet,
-    /// The gui-bench dashboard. `--grid` and `--fanouts` do not apply, and
-    /// there is no Iced version yet.
+    /// The gui-bench dashboard. `--grid` and `--fanouts` do not apply.
     Dashboard,
 }
 
@@ -162,6 +162,18 @@ impl Subject for DashDriver {
     }
     fn drop_ui(&mut self) {
         DashDriver::drop_ui(self);
+    }
+}
+
+impl Subject for IcedDashDriver {
+    fn gpu(&self) -> String {
+        IcedDashDriver::gpu(self).to_owned()
+    }
+    fn elements(&self) -> usize {
+        dashboard::spec_elements(self.model().rows())
+    }
+    fn drop_ui(&mut self) {
+        IcedDashDriver::drop_ui(self);
     }
 }
 
@@ -345,12 +357,13 @@ fn spreadsheet_jobs(args: &Args) -> (Vec<Job>, Vec<(&'static str, Make)>) {
 
 /// The dashboard's workloads and the app instance to measure creation on.
 fn dashboard_jobs(args: &Args) -> (Vec<Job>, Vec<(&'static str, Make)>) {
-    let engine = args
-        .mode
-        .engine()
-        .expect("there is no Iced version of the dashboard yet");
-    let rows = args.rows;
-    let make = move || -> Make { Box::new(move || Box::new(DashDriver::new(rows, engine)) as Box<dyn Subject>) };
+    let (mode, rows) = (args.mode, args.rows);
+    let make = move || -> Make {
+        Box::new(move || match mode.engine() {
+            Some(engine) => Box::new(DashDriver::new(rows, engine)) as Box<dyn Subject>,
+            None => Box::new(IcedDashDriver::new(rows)),
+        })
+    };
     let jobs = dash_spec::workloads::all()
         .into_iter()
         .map(|w| Job {
