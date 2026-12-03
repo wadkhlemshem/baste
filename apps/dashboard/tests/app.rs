@@ -259,3 +259,29 @@ fn every_configuration_draws_the_same_pixels_through_a_session() {
         assert!(shots[0] == *shot, "{mode:?} differs from coarse on the messages page");
     }
 }
+
+#[test]
+fn every_configuration_draws_the_same_pixels_after_every_frame_of_every_workload() {
+    for workload in dash_spec::workloads::all() {
+        let mut drivers: Vec<DashDriver> = MODES.iter().map(|&mode| DashDriver::new(300, mode)).collect();
+        for (i, frame) in workload.script.frames.iter().enumerate() {
+            let step = Script {
+                frames: vec![frame.clone()],
+            };
+            let shots: Vec<Vec<u8>> = drivers
+                .iter_mut()
+                .map(|driver| {
+                    driver.run(&step, &mut Recorder::new());
+                    driver.screenshot()
+                })
+                .collect();
+            for (mode, shot) in MODES.iter().zip(&shots).skip(1) {
+                assert!(
+                    shots[0] == *shot,
+                    "{mode:?} differs from coarse after frame {i} of {}",
+                    workload.name
+                );
+            }
+        }
+    }
+}

@@ -95,7 +95,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
-- **M4a, dashboard port: built and measured, awaiting acceptance.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). The controller becomes M4b.
+- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard, the arena spike, then the question of whether M4b (the controller) is still worth building.
 
 ## 7. Working rules for Claude Code
 
@@ -223,7 +223,7 @@ M4 (adaptive controller), phase 0 in progress:
 - The exit check for M4 is agreed in shape, not yet in numbers: compare `adaptive` with the best fixed configuration (not the best of two modes), on frame time, teardown and memory, with the mixed workload's total as the main test.
 - **Decided:** the dashboard port is the next milestone, before any controller work. After it, a time-boxed spike allocates elements from a per-frame arena (`bumpalo` approved), measured on both apps; adopt it only if `coarse`'s build floor falls by at least a third.
 
-M4a (dashboard port), in progress:
+M4a (dashboard port):
 
 - The app is the `app` scenario of `github.com/zortax/gui-bench`: an analytics dashboard at 30 / 300 / 1,000 / 3,000 rows. Its spec file is copied unchanged into `crates/dash-spec/src/spec.rs` (Apache-2.0, see that crate's `NOTICE`); do not edit or reformat it.
 - `dash_spec::Model` holds the app's state and behaviour, as `sheet_spec::Model` does for the spreadsheet. Hover highlights are not model state: the engine gets its own hover styling, as a framework's built-in widgets have.
@@ -250,6 +250,7 @@ M4a results (commit `7779bba`, two passes of five runs, CPU-only p50, mean of th
 - Creation, teardown and memory differ little: first frame 76 to 79 ms, teardown 7.9 to 9.2 ms, 2,976 to 3,068 bytes retained per node at 3,000 rows.
 - So on both apps a controller could gain at most 4% to 6% over one well-chosen fixed configuration, and that configuration differs between the apps only in name (cells merged into their rows, everything else split). Whether M4b is worth building is the open question.
 - The layout checks pass at 30, 300, 1,000 and 3,000 rows in all five configurations (`8aeefed`).
+- All five configurations draw identical pixels after every frame of every workload at 300 rows (a test of about 100 seconds).
 - After this milestone: an Iced version of the dashboard in our harness, as the external reference (the user asked for it; order left to Claude).
 
 Findings recorded, not acted on:
