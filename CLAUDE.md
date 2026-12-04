@@ -95,12 +95,12 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M2: done.** Results of record for `coarse` and `fine` at `00b988e`, with a sheet-size sweep. Accepted on parity and the flatness bound, with `coarse` slower than M1 (see "M2 results" and "To do").
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
-- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (done, results of record at `bb63580`; see "Iced dashboard"), the GPU wait (done, results of record at `5edf788`; see "GPU wait"), the arena spike, then the question of whether M4b (the controller) is still worth building.
+- **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (done, results of record at `bb63580`; see "Iced dashboard"), the GPU wait (done, results of record at `5edf788`; see "GPU wait"), the arena spike (done, not adopted; see "Arena spike"), then the question of whether M4b (the controller) is still worth building.
 
 ## 7. Working rules for Claude Code
 
 - Work one milestone at a time. Propose a plan, wait for approval, then implement.
-- Ask before adding dependencies beyond: winit, wgpu, taffy, cosmic-text or parley/swash, tracing (+ tracing-tracy), iced, egui, criterion if useful. Also approved so far: tracing-subscriber, pollster, clap, serde, serde_json, bytemuck, and bumpalo (for the arena spike only).
+- Ask before adding dependencies beyond: winit, wgpu, taffy, cosmic-text or parley/swash, tracing (+ tracing-tracy), iced, egui, criterion if useful. Also approved so far: tracing-subscriber, pollster, clap, serde, serde_json, bytemuck. (bumpalo was approved for the arena spike only, which is over.)
 - After any change that could affect performance, run the relevant benchmarks and report the before/after numbers from `bench/results/`.
 - No optimisation without a measurement showing it is needed. Known slow spots are recorded as findings, not fixed on sight.
 - Architecture changes (anything in §3) need explicit approval; parameter changes need numbers.
@@ -290,6 +290,16 @@ GPU wait results (commit `5edf788`, two passes of five runs; dashboard `split3` 
 - On the full frame, `split3` is ahead of Iced on 7 of 19 workloads at 30 rows (2 before), 14 at 300 (10 before), 16 at 1,000 (14 before) and 16 at 3,000 (unchanged). At 1,000 and 3,000 rows the three it loses are the two resizes and the search that hides every order, on CPU time.
 - On the spreadsheet the wait fell by about 0.05 ms (0.60 to 0.54 ms on light frames): its fills are small cells, so there was little to gain.
 - **What remains:** at 30 and 300 rows the engine still waits about 0.18 ms longer than Iced (0.74 against 0.56 ms); at 1,000 and 3,000 rows the waits are level. Not traced.
+
+Arena spike (done, not adopted):
+
+- The bar, set beforehand: adopt a per-frame arena for elements only if `coarse`'s build floor falls by at least a third on both apps. It fell by 18% on the spreadsheet and 11% on the dashboard, so the spike was dropped and its branch deleted. `bumpalo` is not a dependency.
+- Before: a sample of the `coarse` full-grid hover at `53d7705` showed about half of the build in `malloc` and `free`, 22% in the diff itself and 11% in `memmove` (elements are moved by value).
+- The spike was the most favourable version: a thread-local arena handed out with a made-up `'static` lifetime (unsafe, no lifetime in any signature), emptied after each build. Child lists of elements came from it in every mode, and candidate records in `coarse` only, since a split scope keeps its record past the frame.
+- Single runs, two alternations of the two binaries, build-stage median at 3,000 rows in `coarse` (the machine was busy, load about 5; the pairs repeat within 1%): spreadsheet full-grid hover 9.75 to 8.00 ms, typing 9.22 to 7.74 ms; dashboard live values 4.25 to 3.76 ms, compare switch 4.23 to 3.76 ms. Full rebuilds: sheet switch 21.1 to 19.6 ms, dashboard page switch 45.5 to 46.0 ms.
+- `split2` and `split3` were level or slightly slower (sheet switch build 21.2 to 21.9 ms, page switch 46.3 to 47.4 ms).
+- Why it falls short: of a spreadsheet cell's five allocations per `coarse` rebuild, an arena can take two (the element's child list and the candidate record). The two handlers are kept by the retained node until its next rebuild, which with split scopes is not the next frame, and the fifth is the retained node's own new child list, which is the engine's and not an element's.
+- Seen on the way, not acted on: the diff allocates a new child-id list for every node with children on every rebuild, where it could reuse the old one when nothing moved; and each handler is its own `Rc` even when the closure captures only a cell id.
 
 Findings recorded, not acted on:
 
