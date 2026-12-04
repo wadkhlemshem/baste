@@ -96,6 +96,7 @@ Optional later: check whether the Zortax benchmark dashboard and his headless Wa
 - **M3: done.** Results of record for `coarse` and `fine` at `2fcc7ac`, with the sheet-size sweep. All three exit bounds are met (see "M3").
 - **M4 phase 0: done.** Four fixed configurations measured at `f335a89`; one of them is enough on the spreadsheet (see "M4").
 - **M4a, dashboard port: done.** Results of record at `7779bba`; one fixed configuration is enough here too (see "M4a results"). Next, in the agreed order: the Iced dashboard (done, results of record at `bb63580`; see "Iced dashboard"), the GPU wait (done, results of record at `5edf788`; see "GPU wait"), the arena spike (done, not adopted; see "Arena spike"), then the question of whether M4b (the controller) is still worth building.
+- **M4b, the controller: not built.** Decided on a workload made to separate the configurations: a perfect controller would gain 4% over always using `fine` (see "M4b decision"). To be revisited much later, if at all. M5 is next.
 
 ## 7. Working rules for Claude Code
 
@@ -220,6 +221,7 @@ M4 (adaptive controller), phase 0 in progress:
 - Mixed workload, total CPU per run: with every row built `split2` 1,025 ms, `fine` 1,053 ms, `split1` 4,422 ms, `coarse` 4,461 ms; virtualized `fine` 124 ms, `split2` 128 ms, `coarse` 156 ms, `split1` 160 ms.
 - `split1` behaves as `coarse` everywhere (within 2%): splitting the grid alone changes nothing, because every change still re-runs it.
 - Tearing down the full grid: `coarse` 13.0 ms, `split1` 16.7 ms, `split2` 22.1 ms, `fine` 25.4 ms. Retained memory per cell differs by under 4% between configurations.
+- (Corrected later: every fan-out measured here fills whole rows, the best case for `split2`. On a change of one cell per row `split2` costs what `coarse` does; see "M4b decision".)
 - So on this app a controller could gain at most about 6% over always using `split2`. Whether to build it depends on a workload that separates the configurations; the user asked for the Zortax dashboard (`github.com/zortax/gui-bench`, Apache-2.0) to be ported for that.
 - The exit check for M4 is agreed in shape, not yet in numbers: compare `adaptive` with the best fixed configuration (not the best of two modes), on frame time, teardown and memory, with the mixed workload's total as the main test.
 - **Decided:** the dashboard port is the next milestone, before any controller work. After it, a time-boxed spike allocates elements from a per-frame arena (`bumpalo` approved), measured on both apps; adopt it only if `coarse`'s build floor falls by at least a third.
@@ -290,6 +292,19 @@ GPU wait results (commit `5edf788`, two passes of five runs; dashboard `split3` 
 - On the full frame, `split3` is ahead of Iced on 7 of 19 workloads at 30 rows (2 before), 14 at 300 (10 before), 16 at 1,000 (14 before) and 16 at 3,000 (unchanged). At 1,000 and 3,000 rows the three it loses are the two resizes and the search that hides every order, on CPU time.
 - On the spreadsheet the wait fell by about 0.05 ms (0.60 to 0.54 ms on light frames): its fills are small cells, so there was little to gain.
 - **What remains:** at 30 and 300 rows the engine still waits about 0.18 ms longer than Iced (0.74 against 0.56 ms); at 1,000 and 3,000 rows the waits are level. Not traced.
+
+M4b decision (controller not built; results of record at `cd105ff`):
+
+- The question, agreed beforehand: find a workload that separates the configurations over time, and build the controller only if an oracle (the best configuration in each phase, summed) beats the best single fixed configuration by at least 20% on the session's total with every row built.
+- What the earlier results could not show: the generator placed dependents in row-major order, so an edit with 1,000 dependents changed 83 whole rows. `Fanout::Column` puts one dependent in every row instead.
+- Two workloads use it: `edit_column` (edit the source: 3,001 cells change, one or two per row) and `phased` (three phases of 30 counted frames, three times over: column edits, sheet switches, then hover and typing in one cell).
+- Two passes of five runs, all four configurations, 3,000 rows, both grids; 46 of 48 figures agree within 5% between passes (the misses are the virtualized column edit's total in `coarse` and `split1`, 6% and 8%; their medians agree).
+- **The column edit separates the configurations.** CPU-only p50 with every row built: `fine` 5.70 ms, `coarse` 15.2, `split1` 15.2, `split2` 15.4. Splitting at rows gains nothing when every row holds a change. Virtualized: 1.02 against 1.14 to 1.16 ms.
+- **So the earlier "cells merged into their rows is enough" was an artefact of row-shaped test data.** The fixed configuration that is never far behind is `fine`: its worst cases are 15% behind `coarse` on an edit that changes every cell (53.2 against 46.3 ms) and 5% behind `split2` on a sheet switch, while `split2` is 2.7x behind `fine` on the column edit and `coarse` far more on single cells.
+- Phased session, total CPU per run with every row built, by phase (column edits, sheet switches, single cells): `fine` 534 + 3,969 + 16 = 4,518 ms; `split2` 1,387 + 3,785 + 16 = 5,189; `coarse` 1,378 + 3,838 + 922 = 6,138; `split1` as `coarse`.
+- **The oracle totals 4,335 ms: 4.1% better than always `fine`** (4.3% and 4.5% in the two passes taken alone). Virtualized: 0.2%.
+- No weighting of phases reaches the bar: a session of nothing but every-cell edits would give a perfect controller 13% over `fine`, and any mix gives less.
+- So the hypothesis, as far as these two apps test it: granularity does matter by large factors, but the cost of splitting too finely is small and bounded while the cost of splitting too coarsely is not, so a fixed fine split leaves a runtime controller almost nothing to win. What would change this is a cheaper merged path or a dearer split one (creation and teardown, which M5 looks at), or an app whose boundaries nest in a way neither test app has.
 
 Arena spike (done, not adopted):
 

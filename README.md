@@ -25,7 +25,7 @@ milestones and the decisions made so far.
 | M2: signals, scopes and `fine` mode (every boundary tracks its own reads) | done |
 | M3: incremental layout and paint | done |
 | M4 groundwork: fixed configurations between `coarse` and `fine` measured on the spreadsheet and on a second app, a dashboard | measured |
-| M4: adaptive controller that splits and merges boundaries from measured cost | not started |
+| M4: adaptive controller that splits and merges boundaries from measured cost | not built: on a workload made to favour it, a perfect controller would gain 4% over always splitting finely |
 | M5: cheap creation and teardown | not started |
 
 The engine has no adaptivity yet. What exists is a small retained-mode engine

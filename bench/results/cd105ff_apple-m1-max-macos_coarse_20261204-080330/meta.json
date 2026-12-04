@@ -1,0 +1,35 @@
+{
+  "commit": "cd105ff",
+  "dirty": false,
+  "app": "spreadsheet",
+  "mode": "coarse",
+  "machine": {
+    "cpu": "Apple M1 Max",
+    "os": "macos",
+    "arch": "aarch64",
+    "gpu": "Apple M1 Max (Metal)"
+  },
+  "utc": "20261204-080330",
+  "rows": 3000,
+  "runs": 5,
+  "filter": "edit_column,phased,edit_fanout_all",
+  "fanouts": [],
+  "lifecycle": [
+    {
+      "grid": "virt",
+      "cells": 456,
+      "first_frame_ms": 7.192208,
+      "teardown_ms": 0.112333,
+      "retained_bytes_per_cell": 4469.208333333333,
+      "peak_bytes_per_cell": 4734.482456140351
+    },
+    {
+      "grid": "full",
+      "cells": 36000,
+      "first_frame_ms": 108.834583,
+      "teardown_ms": 14.99025,
+      "retained_bytes_per_cell": 5633.009333333333,
+      "peak_bytes_per_cell": 5663.975416666667
+    }
+  ]
+}
