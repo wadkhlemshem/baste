@@ -306,6 +306,7 @@ fn generated_sheets_have_the_requested_fan_out() {
         (Fanout::Count(10), 10),
         (Fanout::Count(1000), 1000),
         (Fanout::All, rows * cols as usize - 1),
+        (Fanout::Column, rows),
     ] {
         let mut g = generate(rows, cols, fanout, 42);
         assert_eq!(g.dependents, expected);

@@ -9,6 +9,10 @@ pub enum Fanout {
     Count(usize),
     /// Every other cell in the sheet.
     All,
+    /// One cell in every row: the second cell of each. The counted fan-outs
+    /// fill whole rows, which is the best case for an interface that updates
+    /// a row at a time; this is the opposite shape.
+    Column,
 }
 
 pub struct Generated {
@@ -26,6 +30,8 @@ const CHAIN: usize = 8;
 
 /// Builds a `rows` x `cols` sheet. In row-major order, the first cell is the
 /// source, the next `fanout` cells depend on it, and the rest are constants.
+/// With [`Fanout::Column`] the dependents are the second cell of every row
+/// instead.
 ///
 /// Every dependent is `precedent + constant`, so any change to the source
 /// changes all of them.
@@ -38,7 +44,12 @@ pub fn generate(rows: usize, cols: u16, fanout: Fanout, seed: u64) -> Generated 
             n
         }
         Fanout::All => total - 1,
+        Fanout::Column => {
+            assert!(cols >= 2, "a column of dependents needs a second column");
+            rows
+        }
     };
+    let column = fanout == Fanout::Column;
     let mut rng = Rng::new(seed);
     let mut sheet = Sheet::new(rows, cols);
     let at = |sheet: &Sheet, i: usize| CellId {
@@ -49,7 +60,21 @@ pub fn generate(rows: usize, cols: u16, fanout: Fanout, seed: u64) -> Generated 
     for i in 0..total {
         let input = if i == 0 {
             Input::Num(1.0)
-        } else if i <= dependents {
+        } else if column && i % cols as usize == 1 {
+            // The dependent of this row, chained to the one in the row above.
+            let row = i / cols as usize;
+            let precedent = if row.is_multiple_of(CHAIN) {
+                source
+            } else {
+                at(&sheet, i - cols as usize)
+            };
+            let offset = (1 + rng.below(9)) as f64;
+            Input::Formula(Expr::Bin(
+                Op::Add,
+                Box::new(Expr::Ref(precedent)),
+                Box::new(Expr::Num(offset)),
+            ))
+        } else if !column && i <= dependents {
             let precedent = if (i - 1) % CHAIN == 0 {
                 source
             } else {

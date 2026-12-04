@@ -20,6 +20,11 @@ const WARM_UP: usize = 3;
 /// runs on an otherwise quiet machine.
 const REPEATS: usize = 100;
 
+/// Counted frames in each phase of the phased session, and how many times
+/// the three phases repeat.
+pub const PHASE: usize = 30;
+pub const PHASED_ROUNDS: usize = 3;
+
 fn script() -> Script {
     let mut script = Script::new();
     for _ in 0..WARM_UP {
@@ -186,6 +191,46 @@ pub fn all(rows: usize, virtualized: bool) -> Vec<Workload> {
     }
     add("mixed", base, s);
 
+    // Edit the source cell of a sheet where one cell in every row depends on
+    // it: as many changed cells as rows, and no two in the same row.
+    let column = Config {
+        fanout: Fanout::Column,
+        ..base
+    };
+    let mut s = script();
+    for i in 0..REPEATS {
+        s.setup(click(cell_center(0, 0)));
+        digits(&mut s, i + 2);
+        s.frame([Input::Key(Key::Enter)]);
+    }
+    add("edit_column", column, s);
+
+    // A session in phases that each suit a different granularity: a column
+    // of values changing, everything being replaced, and one cell at a time.
+    // Every phase counts `PHASE` frames, so the frame number gives the phase.
+    let mut s = script();
+    for round in 0..PHASED_ROUNDS {
+        for i in 0..PHASE {
+            s.setup(click(cell_center(0, 0)));
+            digits(&mut s, round * PHASE + i + 2);
+            s.frame([Input::Key(Key::Enter)]);
+        }
+        for i in 0..PHASE {
+            s.frame(click(if i % 2 == 0 { Button::Sheet2 } else { Button::Sheet1 }.center()));
+        }
+        for i in 0..PHASE / 2 {
+            let at = round * PHASE + i;
+            let (x, y) = cell_center((at / COLS as usize) % 30, (at % COLS as usize) as u16);
+            s.frame([Input::CursorMoved { x, y }]);
+        }
+        s.setup(click(cell_center(3, 3)));
+        for i in 0..PHASE / 2 {
+            s.frame([Input::Key(Key::Char(char::from(b'0' + (i % 10) as u8)))]);
+        }
+        s.setup([Input::Key(Key::Enter)]);
+    }
+    add("phased", column, s);
+
     out
 }
 
@@ -225,7 +270,7 @@ mod tests {
     #[test]
     fn every_workload_has_frames_to_count_and_a_unique_name() {
         let workloads: Vec<Workload> = [true, false].into_iter().flat_map(|v| all(100, v)).collect();
-        assert_eq!(workloads.len(), 2 * 14);
+        assert_eq!(workloads.len(), 2 * 16);
         let mut names: Vec<&str> = workloads.iter().map(|w| w.name.as_str()).collect();
         names.sort_unstable();
         names.dedup();
